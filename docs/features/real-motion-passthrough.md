@@ -90,6 +90,21 @@ flattened, so we do not count the extra drift reduction as a quality gain.
 A second generation-time pass would give main's number but change `docs/demo/dance.vmd`, so it was not
 adopted.
 
+### Final core check (heavy lock, `ODORU_BLENDER_WRAPPER` unset, run once at the end)
+
+| | main `e976abf` (archived baseline) | this branch |
+|---|---|---|
+| `pytest -q` | 12 passed, 48.67 s | 20 passed (12 core + 8 new), 19.15 s (wall 19.6 s); includes the stdio MCP smoke test with a Blender render |
+| hero `scripts/make_demo.py` (12.5 s shorts take over MCP stdio) | 148.7 s wall | 96.2 s wall (render_video 87.5 s); h264 1080x1920 + aac, 12.5 s |
+| `docs/demo/*.vmd` | 71695c86… / 43fa2bbc… / 990e405c… | byte-identical |
+| Blender work-dir `dance.vmd`, copied during the real hero render | fix-ups re-applied (see above) | 2,983 / 2,983 keys identical to `out/dance.vmd` at +60 frames, plus 48 pre-roll keys (rest at frame 0, first pose at 30, per bone); `foot_grounding`/`clamp_limbs` false in the job config |
+| 足ＩＫ on the rendered motion | 0.0055 units/frame, penetration 0 | 0.0070 units/frame, penetration 0 (= `out/dance.vmd`) |
+
+Wall times are from a shared machine and vary between runs (other branches measured 105 s for the same hero).
+Frames at 2.0, 6.0 and 10.5 s of the new hero look the same as the committed `docs/demo.mp4` by eye, apart
+from small hair/pose differences from the removed second fix-up pass. The re-rendered media were discarded
+(`git restore docs/`).
+
 ### Rule bugs fixed (`validate_real_motion.py regressions OUT [--src MAIN/src]`, 1.9 s)
 
 | rule | main `e976abf` | this branch | test |
