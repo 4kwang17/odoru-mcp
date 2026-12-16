@@ -6,7 +6,8 @@
                   lower センター when a pinned foot would be out of reach.
 * clamp_limbs   - clipping mitigation: keep upper arms out of the torso/skirt
                   volume and keep the feet from crossing (thighs pinching the
-                  skirt).
+                  skirt); only a foot in the air is pushed, a planted foot is
+                  never slid.
 Physics-side presets (substeps, solver iterations, warm-up pre-roll, collider
 inflation) live in the Blender job (blender/job.py) and are switched through
 the same ``fixups`` dict.
@@ -15,7 +16,8 @@ the same ``fixups`` dict.
 from __future__ import annotations
 
 import numpy as np
-from scipy.ndimage import binary_closing, binary_opening, gaussian_filter1d, maximum_filter1d
+from scipy.ndimage import (binary_closing, binary_opening, distance_transform_edt, gaussian_filter1d,
+                           maximum_filter1d)
 
 from . import quat
 from .motion import BoneMotion
@@ -135,12 +137,16 @@ def ground_feet(
     return stats
 
 
-def clamp_limbs(bm: BoneMotion, rig: Rig, arm_min_out_deg: float = 12.0, min_feet_gap: float = 0.55) -> dict:
+def clamp_limbs(bm: BoneMotion, rig: Rig, arm_min_out_deg: float = 12.0, min_feet_gap: float = 0.55,
+                planted_tol: float = 0.05, ramp: int = 3) -> dict:
     """Keep the upper arms out of the torso and keep feet from crossing.
 
-    min_feet_gap is a fraction of the model's rest distance between the ankles.
+    min_feet_gap is a fraction of the model's rest distance between the ankles. Only a foot in the air is pushed
+    sideways: a foot within planted_tol x leg length of the floor stays where it is (moving it would make it skate;
+    a crossed stance on the floor is left as danced). The push fades in over `ramp` frames after take-off and
+    out before landing.
     """
-    stats = {"arm_frames_clamped": {}, "feet_frames_clamped": 0}
+    stats = {"arm_frames_clamped": {}, "feet_frames_clamped": 0, "feet_frames_crossed_on_floor": 0}
     body = rig.idx("upper2") if rig.idx("upper2") is not None else rig.idx("upper")
     sin_m = np.sin(np.radians(arm_min_out_deg))
     for side in "LR":
@@ -182,14 +188,29 @@ def clamp_limbs(bm: BoneMotion, rig: Rig, arm_min_out_deg: float = 12.0, min_fee
         gap = np.sum((PL - PR) * side_axis, axis=1)
         want = min_feet_gap * rest_gap
         short = gap < want
-        stats["feet_frames_clamped"] = int(short.sum())
-        if short.any():
-            push = np.where(short, (want - gap) / 2.0, 0.0)[:, None] * side_axis
-            PL = PL + push
-            PR = PR - push
+        tol = planted_tol * rig.leg_length()
+        wL = _airborne_weight(PL[:, 1] - rig.rest[ikL][1] >= tol, ramp)
+        wR = _airborne_weight(PR[:, 1] - rig.rest[ikR][1] >= tol, ramp)
+        moved = short & ((wL > 0) | (wR > 0))
+        stats["feet_frames_clamped"] = int(moved.sum())
+        stats["feet_frames_crossed_on_floor"] = int((short & ~moved).sum())
+        if moved.any():
+            need = np.where(short, want - gap, 0.0)
+            # both feet in the air: half each (as before); one in the air: it takes the whole push
+            PL = PL + (need * wL * (1 - 0.5 * wR))[:, None] * side_axis
+            PR = PR - (need * wR * (1 - 0.5 * wL))[:, None] * side_axis
             bm.pos[rig.names[ikL]] = quat.rotate(quat.conj(WpL), PL - PpL) - relL
             bm.pos[rig.names[ikR]] = quat.rotate(quat.conj(WpR), PR - PpR) - relR
     return stats
+
+
+def _airborne_weight(up: np.ndarray, ramp: int) -> np.ndarray:
+    """1 in the air, 0 on the floor, ramping over `ramp` frames next to a floor frame."""
+    if up.all():
+        return np.ones(len(up))
+    if not up.any():
+        return np.zeros(len(up))
+    return np.clip(distance_transform_edt(up) / max(ramp, 1), 0.0, 1.0)
 
 
 def apply_motion_fixups(bm: BoneMotion, rig: Rig, fixups: dict | None = None) -> dict:

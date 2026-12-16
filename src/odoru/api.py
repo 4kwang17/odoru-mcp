@@ -24,7 +24,7 @@ from .retarget import retarget
 from .rig import OPTIONAL_ROLES, REQUIRED_ROLES, Rig
 from .smpl import load_smpl_motion
 from .terms import scan_model_terms
-from .vmd import CameraKey, Motion, MorphKey, read_vmd, write_vmd
+from .vmd import BoneKey, CameraKey, IKKey, LightKey, Motion, MorphKey, ShadowKey, read_vmd, write_vmd
 
 Progress = Callable[[str, float, str], None]
 FPS = 30.0
@@ -108,8 +108,10 @@ def analyze_song(song: str | Path, start: float = 0.0, duration: float | None = 
     p = _p(song).resolve()
     if not p.exists():
         raise FileNotFoundError(f"song not found: {p}")
+    from .blender import odoru_home  # ODORU_HOME, default ~/.cache/odoru
+
     key = hashlib.sha1(f"{p}|{p.stat().st_mtime}|{p.stat().st_size}|{start}|{duration}|v3".encode()).hexdigest()[:16]
-    cache = Path.home() / ".cache" / "odoru" / "analysis" / f"{key}.json"
+    cache = odoru_home() / "analysis" / f"{key}.json"
     if use_cache and cache.exists():
         a = json.loads(cache.read_text(encoding="utf-8"))
     else:
@@ -150,13 +152,17 @@ def generate_dance(song: str | Path, model: str | Path, out_vmd: str | Path, eng
         if not smpl_motion:
             raise ValueError("engine='smpl' needs smpl_motion=<.pkl/.npz> (e.g. EDGE output: smpl_poses + smpl_trans)")
         local, trans, _fps = load_smpl_motion(smpl_motion, fps=smpl_fps, up_axis=smpl_up_axis, target_fps=FPS)
+        n_motion = len(local)
         n_song = int(math.ceil(a["duration"] * FPS)) + 1
         if len(local) < n_song:  # hold the last pose to the end of the song
             pad = n_song - len(local)
             local = np.concatenate([local, np.repeat(local[-1:], pad, 0)])
             trans = np.concatenate([trans, np.repeat(trans[-1:], pad, 0)])
         local, trans = local[:n_song], trans[:n_song]
-        plan.append({"source": str(smpl_motion), "frames": int(len(local))})
+        # motion_frames: the file's length at 30 fps (wrong if the fps is wrong: AIST++ has no fps key, pass 60)
+        plan.append({"source": str(smpl_motion), "frames": int(len(local)), "motion_frames": int(n_motion),
+                     "motion_s": round(n_motion / FPS, 2), "held_frames": max(0, n_song - n_motion),
+                     "cut_frames": max(0, n_motion - n_song)})
     else:
         raise ValueError(f"unknown engine '{engine}' (procedural | smpl)")
     progress("retarget", 0.6, "retargeting SMPL -> MMD bones")
@@ -247,33 +253,91 @@ def _aspect(aspect: str | float) -> float:
 
 # ----------------------------------------------------------------------------- render
 def preroll_motion(motion: Motion, warm: int, kind: str) -> Motion:
-    """Shift every key by `warm` frames. Bones: rest pose at frame 0, first pose reached at warm/2 and held;
-    morphs: 0 at frame 0; camera: first key copied to frame 0. Gives physics time to settle before song start."""
+    """Shift every key by `warm` frames so physics can settle before the song starts. Keys keep their
+    interpolation bytes; nothing is resampled.
+
+    kind 'bones' (bones, morphs, IK/show keys): each bone starts in the rest pose at frame 0 and reaches its first
+    keyed pose at warm/2, which it holds until its first shifted key (so a bone first keyed late still holds that
+    pose from song start, as in MMD); each morph starts at 0 and reaches its first weight at warm/2.
+    kind 'morphs': morphs only, same rule. kind 'camera' (camera, light, self-shadow keys): the first key of each
+    section is copied to frame 0. IK/show keys: the first key is copied to frame 0 (IK states are step keys)."""
     out = Motion(model_name=motion.model_name)
+    half = warm // 2
+
+    def shift_morphs():
+        firsts: dict[str, MorphKey] = {}
+        for k in sorted(motion.morphs, key=lambda k: k.frame):
+            firsts.setdefault(k.name, k)
+        out.morphs = [MorphKey(k.name, k.frame + warm, k.weight) for k in motion.morphs]
+        for name, k in firsts.items():
+            out.morphs.append(MorphKey(name, 0, 0.0))
+            if 0 < half < k.frame + warm:
+                out.morphs.append(MorphKey(name, half, k.weight))
+
+    def first_to_zero(keys, move):
+        keys = sorted(keys, key=lambda k: k.frame)
+        shifted = [move(k, k.frame + warm) for k in keys]
+        return shifted + ([move(keys[0], 0)] if keys and keys[0].frame + warm > 0 else [])
+
     if kind == "bones":
-        firsts = {}
+        firsts: dict[str, BoneKey] = {}
         for k in sorted(motion.bones, key=lambda k: k.frame):
             firsts.setdefault(k.name, k)
         for k in motion.bones:
-            out.bones.append(type(k)(k.name, k.frame + warm, k.position, k.rotation, k.interp))
+            out.bones.append(BoneKey(k.name, k.frame + warm, k.position, k.rotation, k.interp))
         for name, k in firsts.items():
-            out.bones.append(type(k)(name, 0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), k.interp))
-            if k.frame == 0:
-                out.bones.append(type(k)(name, warm // 2, k.position, k.rotation, k.interp))
-        out.morphs = [MorphKey(k.name, k.frame + warm, k.weight) for k in motion.morphs]
-        names = {k.name for k in motion.morphs}
-        out.morphs += [MorphKey(nm, 0, 0.0) for nm in names]
+            out.bones.append(BoneKey(name, 0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), k.interp))
+            if 0 < half < k.frame + warm:
+                out.bones.append(BoneKey(name, half, k.position, k.rotation, k.interp))
+        shift_morphs()
+        out.iks = first_to_zero(motion.iks, lambda k, f: IKKey(f, k.show, list(k.ik)))
     elif kind == "morphs":
-        out.morphs = [MorphKey(k.name, k.frame + warm, k.weight) for k in motion.morphs]
-        out.morphs += [MorphKey(nm, 0, 0.0) for nm in {k.name for k in motion.morphs}]
+        shift_morphs()
     elif kind == "camera":
-        cams = sorted(motion.cameras, key=lambda k: k.frame)
-        out.cameras = [CameraKey(k.frame + warm, k.distance, k.position, k.rotation, k.fov, k.perspective, k.interp)
-                       for k in cams]
-        if cams:
-            c = cams[0]
-            out.cameras.append(CameraKey(0, c.distance, c.position, c.rotation, c.fov, c.perspective, c.interp))
+        out.cameras = first_to_zero(motion.cameras, lambda k, f: CameraKey(f, k.distance, k.position, k.rotation, k.fov,
+                                                                           k.perspective, k.interp))
+        out.lights = first_to_zero(motion.lights, lambda k, f: LightKey(f, k.color, k.direction))
+        out.shadows = first_to_zero(motion.shadows, lambda k, f: ShadowKey(f, k.mode, k.distance))
     return out
+
+
+MOTION_FIXUPS = ("foot_grounding", "clamp_limbs")
+
+
+def prepare_render_motion(rig: Rig, work: Path, n: int, warm: int, dance_vmd: str | Path | None = None,
+                          lipsync_vmd: str | Path | None = None, camera_vmd: str | Path | None = None,
+                          fixups: dict | None = None, progress: Progress = _noop) -> tuple[dict, dict]:
+    """Write the VMDs Blender imports into `work`. Returns ({dance, lipsync, camera: path | None}, report).
+
+    Default: the files pass through unchanged apart from the pre-roll shift (bone/camera Bezier bytes, IK/show,
+    morph, light and self-shadow keys kept). Motion fix-ups run only when `fixups` explicitly sets
+    foot_grounding or clamp_limbs to true; that path resamples the bones per frame and re-reduces them to keys with
+    linear handles (lossy: Bezier handles and key placement are not kept; morphs and IK/show keys are kept)."""
+    prep: dict[str, str | None] = {"dance": None, "lipsync": None, "camera": None}
+    report: dict = {}
+    want = {k: bool((fixups or {}).get(k)) for k in MOTION_FIXUPS}
+    if dance_vmd:
+        src = read_vmd(dance_vmd)
+        if any(want.values()):
+            progress("prepare", 0.02, "applying motion fix-ups (resamples the dance)")
+            bm = BoneMotion.from_vmd(src, n + 1)
+            report["motion_fixups"] = apply_motion_fixups(bm, rig, want)
+            dm = bm.to_vmd(model_name=src.model_name)
+            dm.morphs, dm.iks = src.morphs, src.iks
+            report["dance"] = {"mode": "resampled (explicit motion fix-ups)", "bone_keys_in": len(src.bones),
+                               "bone_keys_out": len(dm.bones)}
+        else:
+            dm = src
+            report["dance"] = {"mode": "passthrough", "bone_keys": len(src.bones), "morph_keys": len(src.morphs),
+                               "ik_show_keys": len(src.iks)}
+        prep["dance"] = str(write_vmd(preroll_motion(dm, warm, "bones") if warm else dm, work / "dance.vmd"))
+    if lipsync_vmd:
+        lm = read_vmd(lipsync_vmd)
+        prep["lipsync"] = str(write_vmd(preroll_motion(lm, warm, "morphs") if warm else lm, work / "lipsync.vmd"))
+    if camera_vmd:
+        cm = read_vmd(camera_vmd)
+        prep["camera"] = str(write_vmd(preroll_motion(cm, warm, "camera") if warm else cm, work / "camera.vmd"))
+    return prep, report
 
 
 def render_video(model: str | Path, song: str | Path, out_mp4: str | Path, dance_vmd: str | Path | None = None,
@@ -283,10 +347,13 @@ def render_video(model: str | Path, song: str | Path, out_mp4: str | Path, dance
                  fixups: dict | None = None, start: float = 0.0, duration: float | None = None,
                  physics: bool = True, outline: bool = True, bloom: bool = True, keep_frames: bool = False,
                  preview_times: list[float] | None = None, progress: Progress = _noop) -> dict:
+    """Render with headless Blender. A dance_vmd passes through unchanged apart from the pre-roll shift; motion
+    fix-ups (foot_grounding, clamp_limbs) run only if `fixups` sets them to true explicitly, and that resamples the
+    dance (see prepare_render_motion). Physics fix-ups follow DEFAULT_FIXUPS unless switched off."""
     from . import blender
 
     t0 = time.time()
-    m, rig = load_model(model)
+    _, rig = load_model(model)
     fx = dict(DEFAULT_FIXUPS)
     fx.update(fixups or {})
     a = analyze_song(song, start=start, duration=duration)
@@ -297,22 +364,9 @@ def render_video(model: str | Path, song: str | Path, out_mp4: str | Path, dance
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
-    prep: dict[str, str | None] = {"dance": None, "lipsync": None, "camera": None}
-    report: dict = {}
-    if dance_vmd:
-        progress("prepare", 0.02, "applying motion fix-ups")
-        bm = BoneMotion.from_vmd(read_vmd(dance_vmd), n + 1)
-        report["motion_fixups"] = apply_motion_fixups(bm, rig, fx)
-        dm = bm.to_vmd(model_name=m.name)
-        src_m = read_vmd(dance_vmd)
-        dm.morphs = src_m.morphs
-        prep["dance"] = str(write_vmd(preroll_motion(dm, warm, "bones") if warm else dm, work / "dance.vmd"))
-    if lipsync_vmd:
-        lm = read_vmd(lipsync_vmd)
-        prep["lipsync"] = str(write_vmd(preroll_motion(lm, warm, "morphs") if warm else lm, work / "lipsync.vmd"))
-    if camera_vmd:
-        cm = read_vmd(camera_vmd)
-        prep["camera"] = str(write_vmd(preroll_motion(cm, warm, "camera") if warm else cm, work / "camera.vmd"))
+    prep, report = prepare_render_motion(rig, work, n, warm, dance_vmd, lipsync_vmd, camera_vmd, fixups, progress)
+    for k in MOTION_FIXUPS:  # what the Blender job sees: motion fix-ups only when explicitly requested
+        fx[k] = bool((fixups or {}).get(k))
     if isinstance(resolution, str):
         res = RESOLUTIONS.get(resolution)
         if res is None:
@@ -368,6 +422,7 @@ def render_video(model: str | Path, song: str | Path, out_mp4: str | Path, dance
 # ----------------------------------------------------------------------------- one shot
 def run_pipeline(song: str | Path, model: str | Path, out_dir: str | Path, style: str = "cute", energy: float = 0.6,
                  seed: int = 0, engine: str = "procedural", smpl_motion: str | None = None,
+                 smpl_fps: float | None = None, smpl_up_axis: str = "y",
                  choreography: list[dict] | None = None, shots: list[dict] | None = None,
                  expressions: list[dict] | None = None, vocal_separation: str = "auto", camera_style: str = "dynamic",
                  resolution: str | list[int] = "shorts", scale_percent: int = 100, look: str = "toon",
@@ -390,8 +445,8 @@ def run_pipeline(song: str | Path, model: str | Path, out_dir: str | Path, style
                        vocals_path=vocals_path)
     progress("dance", 0.15, "dance generation")
     dance = generate_dance(song, model, out / "dance.vmd", engine=engine, style=style, energy=energy, seed=seed,
-                           choreography=choreography, smpl_motion=smpl_motion, fixups=fixups, start=start,
-                           duration=duration)
+                           choreography=choreography, smpl_motion=smpl_motion, smpl_fps=smpl_fps,
+                           smpl_up_axis=smpl_up_axis, fixups=fixups, start=start, duration=duration)
     progress("camera", 0.2, "camera work")
     cam = make_camera_vmd(song, model, out / "dance.vmd", out / "camera.vmd", aspect=aspect, style=camera_style,
                           seed=seed, shots=shots, lipsync_vmd=out / "lipsync.vmd", start=start, duration=duration)
@@ -405,7 +460,9 @@ def run_pipeline(song: str | Path, model: str | Path, out_dir: str | Path, style
 
         vid = render_video(model, song, out / "video.mp4", dance_vmd=out / "dance.vmd", lipsync_vmd=out / "lipsync.vmd",
                            camera_vmd=out / "camera.vmd", stage=stage, resolution=resolution, scale_percent=scale_percent,
-                           look=look, palette=palette, engine=render_engine, quality=quality, fixups=fixups,
+                           look=look, palette=palette, engine=render_engine, quality=quality,
+                           # motion fix-ups already ran once in generate_dance: pass only the physics switches
+                           fixups={k: v for k, v in (fixups or {}).items() if k not in MOTION_FIXUPS},
                            start=start, duration=duration, progress=sub)
         result["video"] = vid
     result["resolution_preset"] = res_name

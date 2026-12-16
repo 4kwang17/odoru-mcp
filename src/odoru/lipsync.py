@@ -61,12 +61,15 @@ def resolve_morphs(model_morphs: list[str] | None) -> tuple[dict[str, str], list
 
 def vocal_stem(path: str | Path, method: str = "auto", start: float = 0.0, duration: float | None = None,
                sr: int = 16000) -> tuple[np.ndarray, int, str]:
-    """Return (mono vocal signal, sr, method actually used). Demucs stems are cached in ~/.cache/odoru/stems."""
+    """Return (mono vocal signal, sr, method actually used). Demucs stems are cached in $ODORU_HOME/stems
+    (default ~/.cache/odoru/stems)."""
     if method in ("auto", "demucs"):
+        from .blender import odoru_home
+
         p = Path(path).resolve()
         st = p.stat()
         key = hashlib.sha1(f"{p}|{st.st_mtime}|{st.st_size}|{start}|{duration}|{sr}".encode()).hexdigest()[:16]
-        cache = Path.home() / ".cache" / "odoru" / "stems" / f"{key}.npy"
+        cache = odoru_home() / "stems" / f"{key}.npy"
         if cache.exists():
             return np.load(cache), sr, "demucs"
         try:
