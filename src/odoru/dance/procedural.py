@@ -437,6 +437,18 @@ class Segment:
     mirror: bool = False
 
 
+BEAT_ACCENT = 0.75  # strength of the beat-accent time warp; chosen and tested as pre-registered in
+# docs/features/framing-fancam-review.md (largest of 1/0.75/0.5/0.25 with SMPL-joint jerk <= 1.5 x the unwarped dance)
+
+
+def accent_beats(b: np.ndarray, strength: float = BEAT_ACCENT) -> np.ndarray:
+    """Ease the motion into every beat: b - s sin(2 pi b) / (2 pi). The phase speed is (1 - s) on the beat and
+    (1 + s) on the half-beat, so the motion's pauses land on the beats. Integer and half-integer beats map to
+    themselves: move boundaries and every authored accent stay where they are."""
+    b = np.asarray(b, dtype=np.float64)
+    return b - strength * np.sin(2 * np.pi * b) / (2 * np.pi)
+
+
 class BeatClock:
     """Maps seconds <-> fractional beat index using detected beat times (linear extrapolation outside)."""
 
@@ -678,7 +690,7 @@ def generate(analysis: dict, style: str = "cute", energy: float = 0.6, seed: int
     end = total if duration is None else min(total, start + duration)
     n = int(np.ceil((end - start) * fps)) + 1
     t = start + np.arange(n) / fps
-    beat_idx = clock.beat_at(t)
+    beat_idx = accent_beats(clock.beat_at(t))
     if choreography:
         segs = segments_from_user(choreography, clock)
     else:

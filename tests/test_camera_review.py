@@ -184,3 +184,16 @@ def test_review_take_over_mcp(dancer, tmp_path):
     assert {"cuts", "feet", "pfc", "beats", "issues"} <= set(rep["new"])
     assert bad.is_error and "dance_vmd not found" in bad.content[0].text
 
+
+def test_kinematic_beats_land_on_music_beats():
+    # the beat-accent warp: the procedural dance's motion pauses (Bailando kinematic beats) sit on the beat grid.
+    # Margins are wider than the bench rules: warped 0.77 over the shift, R 0.91; unwarped 0.15 and R 0.28.
+    from odoru.dance.procedural import generate
+
+    beats = np.arange(0, 12.5, 60 / 128)
+    a = {"beats": list(beats), "bpm": 128.0, "duration": 12.5, "downbeat_offset": 0, "drops": [],
+         "beat_energy": [0.5] * len(beats)}
+    J = review.smpl_joints(*generate(a, style="energetic", seed=1)[:2])
+    rep = review.beat_report(J, {"grid": beats})["grid"]
+    assert rep["bas"] - rep["bas_half_beat_shifted"] >= 0.30 and rep["bas"] >= rep["bas_random_beats"] + 0.15
+    assert rep["phase"]["R"] >= 0.50 and abs(rep["phase"]["mean_phase_beats"]) <= 0.125
