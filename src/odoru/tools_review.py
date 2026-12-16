@@ -15,6 +15,8 @@ from pydantic import BaseModel, Field
 from mcp.server.mcpserver import Image
 from mcp.server.mcpserver.exceptions import ToolError
 
+from .errors import to_tool_error
+
 DESCRIPTION = (
     "Check a take WITHOUT rendering (1.3 s for the 12.5 s demo take incl. song analysis, no Blender): forward kinematics of "
     "dance_vmd on the model plus the exact MMD camera projection of camera_vmd. Returns per-shot JSON and ONE "
@@ -46,7 +48,8 @@ def _need(path: str | None, what: str, suffixes: tuple[str, ...] | None = None) 
     if not p.is_file():
         raise ToolError(f"{what} not found: {p}")
     if suffixes and p.suffix.lower() not in suffixes:
-        raise ToolError(f"{what} must be a {'/'.join(suffixes)} file, got {p.name}")
+        raise ToolError(f"{what} must be a {'/'.join(suffixes)} file, got {p.name}\nFix: pass the "
+                        f"{'/'.join(suffixes)} file for {what} (check that the arguments are not swapped).")
     return p
 
 
@@ -101,7 +104,7 @@ def register(mcp, jobs=None) -> None:  # noqa: ARG001  (jobs: same signature as 
                 vocals=voc, shots=[s.model_dump() for s in shots] if shots else None, start=start, duration=duration,
                 grid_bpm=grid_bpm, grid_offset_s=grid_offset_s, smpl_motion=sm, procedural=proc))
         except ValueError as e:  # not a VMD, no camera keys, missing standard bones, audio shorter than 1 s ...
-            raise ToolError(str(e)) from e
+            raise to_tool_error(e, "review_take") from e  # cause + 'Fix:' line, like every other tool
         out: list[Any] = [json.dumps(rep, ensure_ascii=False, default=str)]
         out.append(Image(data=Path(rep["storyboard_png"]).read_bytes(), format="png"))
         return out

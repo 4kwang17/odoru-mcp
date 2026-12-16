@@ -651,7 +651,8 @@ def storyboard(path: Path, cp: CameraPath, pts: dict, shots_rep: list[dict], asp
                 cv.line((ex - dx * 16, ey - dy * 16), (ex, ey), RED, 2.0, clip)
                 cv.disc(ex, ey, 4.0, RED, clip)
         cv.frame(x0 - 2, y0 - 2, x0 + pw + 2, y0 + ph + 2, RED if not rep["promise"]["pass"] else INK, 2)
-        kind = str(rep["kind"]).replace("_", " ")
+        # an inferred full-body frame reads as FULL: "#1 FULL BODY" is wider than a 9:16 panel (11 characters)
+        kind = {"full_body": "full"}.get(str(rep["kind"]), str(rep["kind"])).replace("_", " ")
         cv.text(x0, y0 + ph + 8, f"#{rep['shot'] + 1} {kind}"[: max(4, pw // 12)], INK)
         cv.text(x0, y0 + ph + 26, f"{rep['start_s']:.1f}-{rep['end_s']:.1f}S", PENCIL)
         pct = rep["all_promised_in_frame_pct"]

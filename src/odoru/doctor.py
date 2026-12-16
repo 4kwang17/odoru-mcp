@@ -112,7 +112,7 @@ def check_cache() -> list[dict]:
     sizes = {p.name: _du(p) for p in sorted(home.iterdir()) if p.is_dir()}
     free = shutil.disk_usage(home).free
     parts = ", ".join(f"{k} {v / 1e6:.0f} MB" for k, v in sizes.items()) or "empty"
-    analysis = Path.home() / ".cache" / "odoru" / "analysis"
+    analysis = home / "analysis"  # api.analyze_song caches under ODORU_HOME
     n_an = len(list(analysis.glob("*.json"))) if analysis.is_dir() else 0
     st = OK if free > 2e9 else WARN
     return [_check("cache", st, f"{home} ({parts}); {n_an} cached song analyses; {free / 1e9:.0f} GB free",

@@ -95,6 +95,12 @@ def hint_for(exc: BaseException | str) -> str:
         return ("pass the .pmx file of an MMD model (PMX 2.0/2.1). If you have a .zip, extract it first and pass the "
                 ".pmx inside; a .pmd must be converted (PMXEditor: open, save as .pmx; or Blender MMD Tools: "
                 "import, export PMX).")
+    if "has no camera keys" in low:
+        return ("pass the camera.vmd that make_camera_vmd or run_pipeline wrote (a dance VMD has bone keys but no "
+                "camera keys); check that dance_vmd and camera_vmd are not swapped.")
+    if "is not a vmd file" in low:
+        return ("pass a MikuMikuDance motion file (.vmd, it starts with 'Vocaloid Motion Data'); this file is "
+                "another format, perhaps renamed to .vmd.")
     if "required mmd standard bones" in low or "bones for camera tracking" in low:
         return BONES_HINT
     if "needs smpl_motion" in low:

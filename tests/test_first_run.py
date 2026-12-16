@@ -169,3 +169,33 @@ def test_failing_blender_is_not_treated_as_unparseable_version(tmp_path, monkeyp
         blender.require_blender()
     for needle in (str(broken), "status 127", "mkdir: not found", "odoru doctor"):
         assert needle in str(e.value)
+
+
+def test_review_take_errors_carry_fix_line(tmp_path):
+    """Regression: review_take raised its own ToolError, which wrap_tool passes through untouched, so a .wav given
+    as model_path or a dance VMD given as camera_vmd came back without a 'Fix:' line (the CLI said 'probably an
+    odoru bug'). Now both carry a fix like every other tool."""
+    from odoru.vmd import BoneKey, Motion, write_vmd
+
+    model = make_mannequin(tmp_path / "m" / "mannequin.pmx")
+    song = make_song(tmp_path / "song.wav")
+    dance = write_vmd(Motion("m", bones=[BoneKey("センター", 0)]), tmp_path / "dance.vmd")
+    base = {"song_path": str(song), "model_path": str(model), "dance_vmd": str(dance), "start": 0.0, "duration": 2.0}
+
+    async def run():
+        async with Client(server.mcp) as c:
+            return (await c.call_tool("review_take", base | {"model_path": str(song), "camera_vmd": str(dance)}),
+                    await c.call_tool("review_take", base | {"camera_vmd": str(dance)}))
+
+    swapped, no_cam = anyio.run(run)
+    assert swapped.is_error and "must be a .pmx file" in _text(swapped) and "\nFix: " in _text(swapped)
+    t = _text(no_cam)
+    assert no_cam.is_error and "no camera keys" in t and "\nFix: pass the camera.vmd" in t, t
+
+
+def test_doctor_counts_analyses_in_odoru_home(tmp_path, monkeypatch):
+    """Regression: the analysis cache moved to $ODORU_HOME/analysis, but doctor still counted ~/.cache/odoru."""
+    monkeypatch.setenv("ODORU_HOME", str(tmp_path / "home"))
+    (tmp_path / "home" / "analysis").mkdir(parents=True)
+    (tmp_path / "home" / "analysis" / "0123.json").write_text("{}")
+    assert "1 cached song analyses" in doctor.check_cache()[0]["detail"]
