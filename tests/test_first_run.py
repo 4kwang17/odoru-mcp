@@ -154,3 +154,18 @@ def test_blender_folder_in_path_is_not_a_blender_error():
     ~/blender/ that was missing got 'install Blender' instead of the file-path fix."""
     hint = errors.hint_for(FileNotFoundError("model not found: /home/u/blender/miku.pmx"))
     assert hint.startswith(errors.FILE_HINT) and "download-blender" not in hint
+
+
+def test_failing_blender_is_not_treated_as_unparseable_version(tmp_path, monkeypatch):
+    """Regression: a Blender whose `--version` fails (the snap wrapper under a GUI client's reduced PATH prints
+    'mkdir: not found' and exits 127) was classed as an unparseable version: a warning, then renders failed later
+    as an opaque 'Blender job failed'. Now it is named as not running, with the doctor fix."""
+    broken = tmp_path / "bin" / "blender"
+    broken.parent.mkdir()
+    broken.write_text("#!/bin/sh\necho 'blender-wrapper: 11: mkdir: not found' >&2\nexit 127\n")
+    broken.chmod(0o755)
+    monkeypatch.setenv("ODORU_BLENDER", str(broken))
+    with pytest.raises(blender.BlenderBroken) as e:
+        blender.require_blender()
+    for needle in (str(broken), "status 127", "mkdir: not found", "odoru doctor"):
+        assert needle in str(e.value)

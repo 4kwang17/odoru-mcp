@@ -83,7 +83,7 @@ def hint_for(exc: BaseException | str) -> str:
         return "a helper program failed; the lines above are its own error output."
     if getattr(exc, "filename", None) in ("ffmpeg", "ffprobe") or "ffmpeg not found" in low:
         return ffmpeg_hint()
-    if text.startswith(("BlenderNotFound", "BlenderTooOld")):
+    if text.startswith(("BlenderNotFound", "BlenderTooOld", "BlenderBroken")):
         return blender_hint()
     if "blender job failed" in low:
         return ("run setup_backend to check Blender, MMD Tools and the render engine; if EEVEE does not run headless "

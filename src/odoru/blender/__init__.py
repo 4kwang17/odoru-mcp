@@ -64,6 +64,10 @@ class BlenderTooOld(RuntimeError):
     pass
 
 
+class BlenderBroken(BlenderNotFound):
+    """A Blender executable that fails to run `--version` (no version printed and an error/exit status)."""
+
+
 def standard_locations() -> list[str]:
     cands = ["/snap/bin/blender", "/usr/bin/blender", "/usr/local/bin/blender",
              "/Applications/Blender.app/Contents/MacOS/Blender",
@@ -93,26 +97,31 @@ def _exe_in(p: Path) -> Path:
     return p
 
 
-_VERSIONS: dict[tuple[str, int], tuple[tuple[int, ...] | None, str]] = {}
+_VERSIONS: dict[tuple[str, int], tuple[tuple[int, ...] | None, str, str | None]] = {}
 
 
-def blender_version_info(exe: str) -> tuple[tuple[int, ...] | None, str]:
-    """(version tuple or None if it cannot be parsed, first output line). Cached per executable and mtime."""
+def blender_version_info(exe: str) -> tuple[tuple[int, ...] | None, str, str | None]:
+    """(version tuple or None if it cannot be parsed, first output line, failure reason or None). The reason is set
+    only when no version was printed AND the command failed (exception, timeout or non-zero exit): such a Blender
+    cannot render either. Cached per executable and mtime."""
     try:
         key = (str(Path(exe).resolve()) + "|" + exe, os.stat(exe).st_mtime_ns)
     except OSError:
         key = (exe, 0)
     if key not in _VERSIONS:
+        failed = None
         try:
             r = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=120,
                                encoding="utf-8", errors="replace")
             out = (r.stdout or "") + (r.stderr or "")
+            if r.returncode != 0:
+                failed = f"exited with status {r.returncode}"
         except (OSError, subprocess.SubprocessError) as e:
-            out = f"could not run {exe} --version: {e}"
+            out, failed = "", f"could not be started ({type(e).__name__}: {e})"
         m = re.search(r"Blender (\d+)\.(\d+)(?:\.(\d+))?", out)
         ver = tuple(int(x) for x in m.groups() if x is not None) if m else None
         first = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")[:200]
-        _VERSIONS[key] = (ver, first)
+        _VERSIONS[key] = (ver, first, failed if ver is None else None)
     return _VERSIONS[key]
 
 
@@ -124,12 +133,16 @@ def locate_blender() -> dict:
     """Search order: ODORU_BLENDER (used as given) -> PATH (>= 4.2) -> standard locations (>= 4.2) -> the portable
     Blender in ODORU_HOME. Returns {exe, version, source, warning, rejected[], env_missing}; exe is None if nothing
     usable was found. A Blender whose version cannot be parsed is accepted with a warning."""
-    info: dict = {"exe": None, "version": None, "source": None, "warning": None, "rejected": [], "env_missing": None}
+    info: dict = {"exe": None, "version": None, "source": None, "warning": None, "rejected": [], "broken": [],
+                  "env_missing": None}
     env = os.environ.get("ODORU_BLENDER")
     if env:
         p = _exe_in(Path(env).expanduser())
         if p.is_file():
-            v, first = blender_version_info(str(p))
+            v, first, failed = blender_version_info(str(p))
+            if failed:  # explicit choice: report it rather than silently falling back to another Blender
+                info["broken"].append({"exe": str(p), "source": "ODORU_BLENDER", "reason": failed, "output": first})
+                return _finish(info)
             info.update(exe=str(p), version=_vstr(v), source="ODORU_BLENDER", _v=v, _first=first)
             return _finish(info)
         info["env_missing"] = env
@@ -143,7 +156,10 @@ def locate_blender() -> dict:
         if real in seen:  # /snap/bin/blender is both on PATH and a standard location
             continue
         seen.add(real)
-        v, first = blender_version_info(c)
+        v, first, failed = blender_version_info(c)
+        if failed:
+            info["broken"].append({"exe": c, "source": source, "reason": failed, "output": first})
+            continue
         if v is not None and v[:2] < MIN_BLENDER:
             info["rejected"].append({"exe": c, "version": _vstr(v), "source": source})
             continue
@@ -170,8 +186,17 @@ def too_old_message(exe: str, version: str, source: str = "") -> str:
             f"Fix: {blender_hint()}")
 
 
+def broken_message(b: dict) -> str:
+    from ..errors import blender_hint
+
+    out = f" Its output: {b['output']!r}." if b.get("output") else ""
+    return (f"Blender at {b['exe']} ({b['source']}) does not run: `blender --version` {b['reason']}.{out}\n"
+            "Fix: if it runs in your terminal, the MCP client starts odoru with a reduced environment (PATH): use "
+            "the config printed by `odoru doctor`. Otherwise reinstall it, or " + blender_hint())
+
+
 def require_blender() -> dict:
-    """locate_blender() or raise BlenderNotFound / BlenderTooOld with the cause and the fix."""
+    """locate_blender() or raise BlenderNotFound / BlenderTooOld / BlenderBroken with the cause and the fix."""
     from ..errors import blender_hint
 
     info = locate_blender()
@@ -179,6 +204,8 @@ def require_blender() -> dict:
         if info["rejected"]:
             r = info["rejected"][0]
             raise BlenderTooOld(too_old_message(r["exe"], r["version"], r["source"]))
+        if info["broken"]:
+            raise BlenderBroken(broken_message(info["broken"][0]))
         extra = f" ODORU_BLENDER={info['env_missing']} does not exist." if info["env_missing"] else ""
         raise BlenderNotFound(f"Blender not found (odoru needs Blender >= {_vstr(MIN_BLENDER)}).{extra}\n"
                               f"Fix: {blender_hint()}")

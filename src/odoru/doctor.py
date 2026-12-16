@@ -65,12 +65,17 @@ def check_blender() -> list[dict]:
     for r in loc["rejected"]:
         out.append(_check("blender (rejected)", WARN, f"Blender {r['version']} at {r['exe']} ({r['source']}) is older "
                           f"than 4.2 and is skipped"))
+    for b in loc["broken"]:
+        out.append(_check("blender (broken)", WARN, f"{b['exe']} ({b['source']}) does not run: `blender --version` "
+                          f"{b['reason']}" + (f" ({b['output']})" if b.get("output") else "") + "; skipped"))
     if loc["env_missing"]:
         out.append(_check("ODORU_BLENDER", WARN, f"ODORU_BLENDER={loc['env_missing']} does not exist; ignored",
                           "fix or unset ODORU_BLENDER"))
     if loc["exe"] is None:
+        fix = blender.broken_message(loc["broken"][0]).split("\nFix: ", 1)[1] if loc["broken"] and not loc["rejected"] \
+            else blender_hint()
         out.append(_check("blender", FAIL, "no Blender >= 4.2 found (needed to render; the VMD tools work without it)",
-                          blender_hint()))
+                          fix))
         return out
     v = loc["version"]
     if v != "unknown" and tuple(int(x) for x in v.split("."))[:2] < blender.MIN_BLENDER:
