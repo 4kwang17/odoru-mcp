@@ -261,6 +261,11 @@ not a tool for a user's PMX + VMD files (not verified beyond reading them).
 
 ## Integration notes (files this branch does not own)
 
+*Done at the merge into main: `review_take` is registered by `server.py`, `fancam` is in the `make_camera_vmd` /
+`run_pipeline` Literals and the CLI, the README uses the wording below, and `docs/demo/` was regenerated (dance
+`379cfd28…`, camera `9591269c…`, lipsync `43fa2bbc…`, as predicted here). `review._bezier_y_at_x` was replaced by
+`vmd.bezier_ease`.*
+
 * `server.py`: register the tool with `from . import tools_review` and `tools_review.register(mcp, jobs)`; add
   `"fancam"` to `make_camera_vmd`'s `style` and `run_pipeline`'s `camera_style` Literals. `cli.py`: add `fancam` to
   `camera --style` choices.

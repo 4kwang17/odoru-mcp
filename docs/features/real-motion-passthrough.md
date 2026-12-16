@@ -202,6 +202,10 @@ derived from it is in this repository. The AIST Dance Video DB music was not use
 
 ## Follow-ups outside this branch's files
 
+*Done at the merge into main: `server.py` uses `model_dump(exclude_unset=True)` for every `fixups` argument
+(regression test `test_partial_fixups_object_does_not_resample_user_vmd`), `smpl_fps` / `smpl_up_axis` are on the
+`run_pipeline` tool and `odoru pipeline`, and the descriptions and README were reworded.*
+
 * `server.py` builds `fixups` with `Fixups.model_dump()`, which writes `foot_grounding=True, clamp_limbs=True`
   even when the caller set neither. Any `render_video`/`render_preview` call that passes a `fixups` object
   therefore takes the lossy path. Use `model_dump(exclude_unset=True)`.

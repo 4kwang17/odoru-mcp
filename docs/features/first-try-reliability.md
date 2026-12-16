@@ -268,5 +268,5 @@ it ran 4 minutes after the worktree's `.venv` was created, so librosa's numba JI
 - **The Claude Desktop, Cursor and VS Code apps.** Their configs were launched with the SDK client under a GUI-like
   PATH, not inside the apps. Claude Code's `claude mcp add` line was only checked for its executable path.
 - **`uvx --from git+https://github.com/4kwang17/odoru-mcp`.** The repo is not public yet.
-- **The song-analysis cache.** It still lives in `~/.cache/odoru/analysis` even when `ODORU_HOME` is set (api.py,
-  owned by another package). `odoru doctor` reports its size but cannot move it.
+- **The song-analysis cache** ignored `ODORU_HOME` on this branch (api.py, owned by another package). Fixed by the
+  real-motion-passthrough branch, merged after this one.
