@@ -66,8 +66,8 @@ if __name__ == "__main__":
                     "-preset", "slow", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
                     "-threads", "4", str(docs / "demo.mp4")], check=True)
     pal = work / "palette.png"
-    vf = "fps=12,scale=300:-2:flags=lanczos"
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", video, "-vf", f"{vf},palettegen=max_colors=96:stats_mode=diff",
+    vf = "fps=10,scale=280:-2:flags=lanczos"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", video, "-vf", f"{vf},palettegen=max_colors=80:stats_mode=diff",
                     str(pal)], check=True)
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", video, "-i", str(pal), "-lavfi",
                     f"{vf}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle", str(docs / "demo.gif")],
