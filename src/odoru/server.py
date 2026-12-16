@@ -176,10 +176,12 @@ async def make_camera_vmd(song_path: Path_, model_path: Path_, dance_vmd: Path_,
                                duration))
 
 
-def _thumb(png: str, width: int = 480) -> str:
-    out = str(Path(tempfile.gettempdir()) / (Path(png).stem + "_thumb.jpg"))
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", png, "-vf", f"scale={width}:-2", "-q:v", "4", out], check=True)
-    return out
+def _thumb(png: str, width: int = 480) -> Image:
+    with tempfile.TemporaryDirectory(prefix="odoru_thumb_") as td:
+        out = Path(td) / "thumb.jpg"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", png, "-vf", f"scale={width}:-2", "-q:v", "4", str(out)],
+                       check=True)
+        return Image(data=out.read_bytes(), format="jpeg")
 
 
 @mcp.tool(description="Render a few still frames (blocking, ~20-90 s) to check dance, lip sync, camera and physics "
@@ -196,7 +198,7 @@ async def render_preview(model_path: Path_, song_path: Path_, times: list[float]
                       fixups.model_dump() if fixups else None, start, duration, physics, True, True, False, times)
     out: list[Any] = [json.dumps({"previews": r["previews"], "resolution": r["resolution"], "seconds": r["seconds"]})]
     for p in r["previews"]:
-        out.append(Image(path=_thumb(p)))
+        out.append(_thumb(p))
     return out
 
 
@@ -224,7 +226,8 @@ async def render_video(model_path: Path_, song_path: Path_, out_mp4: Path_, danc
 @mcp.tool(description="One shot, background job: song + model -> out_dir/{analysis.json, dance.vmd, lipsync.vmd, "
                       "camera.vmd, video.mp4}. The three VMDs are standard MMD files usable in MMD/MMM/other players. "
                       "Set render=false to only make the VMDs (fast). Poll job_status(job_id). Check the model's terms "
-                      "(inspect_model / check_model_terms) first.")
+                      "(inspect_model / check_model_terms) first. render_engine: 'eevee' (toon look, default); use "
+                      "'cycles' or 'workbench' if setup_backend reports that EEVEE does not work on this machine.")
 async def run_pipeline(song_path: Path_, model_path: Path_, out_dir: Path_,
                        style: Literal["cute", "cool", "energetic"] = "cute",
                        energy: Annotated[float, Field(ge=0, le=1)] = 0.6, seed: int = 0,
@@ -236,6 +239,7 @@ async def run_pipeline(song_path: Path_, model_path: Path_, out_dir: Path_,
                        resolution: Literal["shorts", "landscape", "square"] = "shorts",
                        scale_percent: Annotated[int, Field(ge=10, le=100)] = 100,
                        look: Literal["toon", "mmd"] = "toon", palette: Literal["dusk", "night"] = "dusk",
+                       render_engine: Literal["eevee", "workbench", "cycles"] = "eevee",
                        quality: Literal["draft", "standard", "high"] = "standard", fixups: Fixups | None = None,
                        start: float = 0.0, duration: float | None = None, stage_path: str | None = None,
                        vocals_path: str | None = None, render: bool = True) -> dict:
@@ -245,8 +249,9 @@ async def run_pipeline(song_path: Path_, model_path: Path_, out_dir: Path_,
                   shots=[s.model_dump(exclude_none=True) for s in shots] if shots else None,
                   expressions=[e.model_dump() for e in expressions] if expressions else None,
                   vocal_separation=vocal_separation, camera_style=camera_style, resolution=resolution,
-                  scale_percent=scale_percent, look=look, palette=palette, quality=quality,
-                  fixups=fixups.model_dump() if fixups else None, start=start, duration=duration, stage=stage_path,
+                  scale_percent=scale_percent, look=look, palette=palette, render_engine=render_engine,
+                  quality=quality, fixups=fixups.model_dump() if fixups else None, start=start, duration=duration,
+                  stage=stage_path,
                   vocals_path=vocals_path, render=render)
     job = JOBS.submit("run_pipeline", api.run_pipeline, params)
     return {"job_id": job.id, "state": job.state, "hint": "poll job_status(job_id)"}

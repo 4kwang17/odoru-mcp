@@ -117,13 +117,16 @@ def test_formant_vowel_classifier():
         assert np.bincount(va["vowel"][voiced], minlength=5).argmax() == VOWELS.index(v)
 
 
-def test_terms_scanner_reads_shift_jis(tmp_path):
+def test_terms_scanner_reads_legacy_encodings(tmp_path):
     model = tmp_path / "m.pmx"
     model.write_bytes(b"PMX ")
     (tmp_path / "利用規約.txt").write_bytes("・AI学習への利用は禁止します\n・動画投稿OK".encode("cp932"))
+    (tmp_path / "kiyaku.txt").write_bytes("再配布禁止。商用利用不可。".encode("cp932"))  # even length, no kana
+    (tmp_path / "说明.txt").write_bytes("本模型禁止用于AI训练，禁止二次分发。".encode("gbk"))
     r = scan_model_terms(model)
-    assert r["mentions_ai"] and r["files_scanned"][0]["encoding"] == "cp932"
-    assert any("AI学習" in q["quote"] for q in r["quotes"])
+    assert {f["encoding"] for f in r["files_scanned"]} == {"cp932", "gb18030"}
+    quotes = [q["quote"] for q in r["quotes"]]
+    assert any("AI学習" in q for q in quotes) and "再配布禁止。" in quotes and any("二次分发" in q for q in quotes)
 
 
 def test_procedural_groove_dips_on_the_beat():

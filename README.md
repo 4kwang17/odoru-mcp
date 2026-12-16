@@ -106,8 +106,8 @@ odoru preview  --song s.mp3 --model m.pmx --dance dance.vmd --camera camera.vmd 
 | `make_lipsync_vmd` | Vocal stem → vowels → `lipsync.vmd` (+ blinks, expression cues) | 5 s (DSP) – minutes (Demucs on CPU) |
 | `make_camera_vmd` | Rule-based director or your `shots` → `camera.vmd` | 1–3 s |
 | `render_preview` | A few still frames returned as images (physics simulated up to the latest one) | 20–90 s |
-| `render_video` | Background job → H.264 MP4 with the original song | minutes |
-| `run_pipeline` | Background job: `analysis.json` + 3 VMDs + `video.mp4` (`render=false` for VMDs only) | minutes |
+| `render_video` | Background job → H.264 MP4 with the original song (`engine` eevee / cycles / workbench) | minutes |
+| `run_pipeline` | Background job: `analysis.json` + 3 VMDs + `video.mp4` (`render=false` for VMDs only, `render_engine` as above) | minutes |
 | `job_status` | State, progress, ETA, log tail, output paths | instant |
 
 Move library: `groove`, `sway`, `wave_hello`, `step_touch`, `clap`, `point`, `shimmy`, `kick`, `heart`,
@@ -196,6 +196,9 @@ Each project was looked at in its repository; descriptions are from their README
 * **Retarget:** standard MMD bone names (日本語) only; finger bones, 腰キャンセル and twist bones are left at
   rest; foot roll is lost in the IK conversion.
 * 4/4 time is assumed for downbeats; songs with tempo changes get a single median grid beyond the tracked beats.
+* EEVEE gives the toon look shown above. If `setup_backend` reports that EEVEE cannot run headless on a machine,
+  pick `render_engine="cycles"` (same palette and outlines, soft diffuse shading instead of cel bands, slower) or
+  `"workbench"` (flat studio shading with object outlines, fastest).
 * Tested on Linux (Blender 5.3.1 snap, NVIDIA, EEVEE in background mode). macOS/Windows paths are supported by
   the code (Blender discovery, `ODORU_BLENDER`) but were not run.
 

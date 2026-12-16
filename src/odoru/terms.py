@@ -24,24 +24,55 @@ CATEGORIES: dict[str, list[str]] = {
     "modification": ["改造", "改変", "modif", "edit", "修改", "개조"],
     "commercial": ["商用", "営利", "commercial", "収益", "販売", "商业", "상업"],
 }
-ENCODINGS = ["utf-8-sig", "utf-16", "cp932", "gb18030", "big5", "euc-kr", "euc-jp", "latin-1"]
+ENCODINGS = ["cp932", "gb18030", "euc-kr", "euc-jp", "big5", "latin-1"]
+
+
+def _score(txt: str, enc: str) -> float:
+    """Lower is more plausible. Legacy CJK codecs decode each other's bytes without errors, so wrong guesses are
+    caught by what they produce: half-width katakana / private-use runs (GBK read as cp932) and hanja-heavy
+    "Korean" (GBK read as EUC-KR) count against a decoding; kana for the Japanese codecs and Hangul for EUC-KR
+    count for it."""
+    bad = kana = hangul = ideo = 0
+    for c in txt:
+        o = ord(c)
+        if c == "\ufffd" or (o < 32 and c not in "\r\n\t") or 0xE000 <= o <= 0xF8FF or 0xFF61 <= o <= 0xFF9F:
+            bad += 1
+        elif 0x3041 <= o <= 0x30FA:
+            kana += 1
+        elif 0xAC00 <= o <= 0xD7A3:
+            hangul += 1
+        elif 0x4E00 <= o <= 0x9FFF:
+            ideo += 1
+    if enc in ("cp932", "euc-jp"):
+        bad -= 0.5 * kana
+    elif enc == "euc-kr":
+        bad += ideo - 0.5 * hangul
+    elif enc == "latin-1":
+        bad += 0.5 * len(txt)
+    return bad / max(len(txt), 1)
 
 
 def _decode(raw: bytes) -> tuple[str, str]:
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         return raw.decode("utf-16", errors="replace"), "utf-16"
+    if raw.count(b"\x00") > len(raw) // 8:  # BOM-less UTF-16 (legacy CJK and UTF-8 text never contain NULs)
+        try:
+            return raw.decode("utf-16-le"), "utf-16-le"
+        except UnicodeDecodeError:
+            pass
+    try:  # strict UTF-8 almost never succeeds on legacy-encoded CJK text
+        return raw.decode("utf-8-sig"), "utf-8-sig"
+    except UnicodeDecodeError:
+        pass
     best = None
     for enc in ENCODINGS:
         try:
             txt = raw.decode(enc)
         except (UnicodeDecodeError, LookupError):
             continue
-        bad = txt.count("�") + sum(1 for c in txt if ord(c) < 32 and c not in "\r\n\t")
-        score = bad / max(len(txt), 1)
+        score = _score(txt, enc)
         if best is None or score < best[2]:
             best = (txt, enc, score)
-        if score == 0 and enc != "latin-1":
-            break
     if best is None:
         return raw.decode("utf-8", errors="replace"), "utf-8 (lossy)"
     return best[0], best[1]

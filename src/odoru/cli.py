@@ -109,6 +109,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--scale", type=int, default=100)
     s.add_argument("--quality", default="standard", choices=["draft", "standard", "high"])
     s.add_argument("--palette", default="dusk", choices=["dusk", "night"])
+    s.add_argument("--render-engine", default="eevee", choices=["eevee", "workbench", "cycles"],
+                   help="Blender engine (cycles/workbench if EEVEE does not run headless here)")
     s.add_argument("--separation", default="auto", choices=["auto", "demucs", "dsp", "none"])
     s.add_argument("--stage")
     s.add_argument("--vocals", help="a cappella / vocal stem for lip sync (skips separation)")
@@ -163,7 +165,8 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "pipeline":
         r = api.run_pipeline(a.song, a.model, a.out_dir, style=a.style, energy=a.energy, seed=a.seed,
                              vocal_separation=a.separation, resolution=a.resolution, scale_percent=a.scale,
-                             palette=a.palette, quality=a.quality, fixups=_fixups(a), start=a.start,
+                             palette=a.palette, render_engine=a.render_engine, quality=a.quality,
+                             fixups=_fixups(a), start=a.start,
                              duration=a.duration, stage=a.stage, render=not a.no_render, vocals_path=a.vocals,
                              choreography=_json_arg(a.choreography), shots=_json_arg(a.shots), progress=_progress)
     elif a.cmd == "demo-assets":

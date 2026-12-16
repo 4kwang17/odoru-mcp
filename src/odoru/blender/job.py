@@ -15,6 +15,7 @@ import time
 import bpy
 
 PROGRESS = "ODORU_PROGRESS"
+CYCLES = False  # set in main(): some look nodes need Cycles-specific variants
 
 
 def log(msg):
@@ -205,11 +206,41 @@ def toon_material(mat, shadow=(0.74, 0.68, 0.84), rim=0.35, alpha_from_mmd=True)
     else:
         mix.inputs[0].default_value = alpha
     links.new(transp.outputs[0], mix.inputs[1])
-    links.new(emit.outputs[0], mix.inputs[2])
+    if CYCLES:  # Shader-to-RGB is EEVEE-only (black in Cycles): flat shadow-tone emission + a soft diffuse lift
+        src = mul.inputs[7].links[0].from_socket
+        amb = nodes.new("ShaderNodeMix")
+        amb.data_type = "RGBA"
+        amb.blend_type = "MULTIPLY"
+        amb.inputs[0].default_value = 1.0
+        amb.inputs[7].default_value = (*shadow, 1)
+        links.new(src, amb.inputs[6])
+        add2 = nodes.new("ShaderNodeMix")
+        add2.data_type = "RGBA"
+        add2.blend_type = "ADD"
+        add2.inputs[0].default_value = 1.0
+        links.new(amb.outputs[2], add2.inputs[6])
+        links.new(rr.outputs["Color"], add2.inputs[7])
+        flat = nodes.new("ShaderNodeEmission")
+        links.new(add2.outputs[2], flat.inputs["Color"])
+        dim = nodes.new("ShaderNodeMix")
+        dim.data_type = "RGBA"
+        dim.blend_type = "MULTIPLY"
+        dim.inputs[0].default_value = 1.0
+        dim.inputs[7].default_value = (0.25, 0.25, 0.25, 1)
+        links.new(src, dim.inputs[6])
+        lit = nodes.new("ShaderNodeBsdfDiffuse")
+        links.new(dim.outputs[2], lit.inputs["Color"])
+        both = nodes.new("ShaderNodeAddShader")
+        links.new(flat.outputs[0], both.inputs[0])
+        links.new(lit.outputs[0], both.inputs[1])
+        links.new(both.outputs[0], mix.inputs[2])
+    else:
+        links.new(emit.outputs[0], mix.inputs[2])
     links.new(mix.outputs[0], out.inputs["Surface"])
     if hasattr(mat, "surface_render_method"):
         mat.surface_render_method = "DITHERED"
     mat.use_backface_culling = False
+    mat.diffuse_color = (*col, alpha)  # viewport colour: what the Workbench engine shows
 
 
 def outline_material(color=(0.06, 0.04, 0.08), name="odoru_outline", cull=True):
@@ -220,8 +251,18 @@ def outline_material(color=(0.06, 0.04, 0.08), name="odoru_outline", cull=True):
     o = nt.nodes.new("ShaderNodeOutputMaterial")
     e = nt.nodes.new("ShaderNodeEmission")
     e.inputs["Color"].default_value = (*color, 1)
-    nt.links.new(e.outputs[0], o.inputs["Surface"])
+    if cull and CYCLES:  # Cycles ignores backface culling: hide the inverted hull's back faces in the shader
+        geo = nt.nodes.new("ShaderNodeNewGeometry")
+        tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+        mx = nt.nodes.new("ShaderNodeMixShader")
+        nt.links.new(geo.outputs["Backfacing"], mx.inputs[0])
+        nt.links.new(e.outputs[0], mx.inputs[1])
+        nt.links.new(tr.outputs[0], mx.inputs[2])
+        nt.links.new(mx.outputs[0], o.inputs["Surface"])
+    else:
+        nt.links.new(e.outputs[0], o.inputs["Surface"])
     m.use_backface_culling = cull
+    m.diffuse_color = (*color, 1)
     return m
 
 
@@ -242,6 +283,7 @@ def gradient_world(top, bottom, strength=1.0):
     w = bpy.data.worlds.new("odoru_world")
     bpy.context.scene.world = w
     w.use_nodes = True
+    w.color = tuple((a + b) / 2 for a, b in zip(top, bottom))  # flat background the Workbench engine uses
     nt = w.node_tree
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputWorld")
@@ -489,6 +531,9 @@ def main():
     cam_obj.data.clip_start = 0.05
     cam_obj.data.clip_end = 300
 
+    global CYCLES
+    engine = pick_engine(cfg.get("engine", "eevee"))
+    CYCLES = engine == "CYCLES"
     look = cfg.get("look", "toon")
     pal = PALETTES.get(cfg.get("palette", "dusk"), PALETTES["dusk"])
     if look in ("toon", "toon_flat"):
@@ -498,7 +543,7 @@ def main():
                 if slot.material and slot.material.name not in seen:
                     seen.add(slot.material.name)
                     toon_material(slot.material, rim=0.0 if o in stage_objs else 0.3)
-        if cfg.get("outline", True):
+        if cfg.get("outline", True) and engine != "BLENDER_WORKBENCH":  # Workbench: object outline below
             for o in meshes:
                 add_outline(o, model_h * float(cfg.get("outline_width", 0.004)))
         gradient_world(pal["top"], pal["bottom"], 1.0)
@@ -523,7 +568,6 @@ def main():
         sun.rotation_euler = (math.radians(50), 0, math.radians(-30))
         scene.collection.objects.link(sun)
 
-    engine = pick_engine(cfg.get("engine", "eevee"))
     scene.render.engine = engine
     report["engine"] = engine
     if engine.startswith("BLENDER_EEVEE"):
@@ -541,6 +585,8 @@ def main():
     elif engine == "BLENDER_WORKBENCH":
         scene.display.shading.light = "STUDIO"
         scene.display.shading.color_type = "MATERIAL"
+        scene.display.shading.show_object_outline = True
+        scene.display.shading.object_outline_color = (0.06, 0.04, 0.08)
     scene.view_settings.view_transform = "Standard"
     scene.render.film_transparent = False
     scene.render.image_settings.file_format = "PNG"
