@@ -14,7 +14,7 @@ from typing import Callable
 import numpy as np
 
 from . import audio, quat
-from .camera import Track, make_camera, plan_shots
+from .camera import Track, make_camera, make_fancam, plan_shots
 from .dance import procedural
 from .fixups import DEFAULT_FIXUPS, apply_motion_fixups
 from .lipsync import VOWELS, make_lipsync, resolve_morphs
@@ -189,6 +189,8 @@ def generate_dance(song: str | Path, model: str | Path, out_vmd: str | Path, eng
 
 # ----------------------------------------------------------------------------- camera
 def _dance_track(model: str | Path, dance_vmd: str | Path, n: int) -> tuple[Track, float]:
+    from .review import body_points
+
     m, rig = load_model(model)
     H = model_height(m)
     motion = read_vmd(dance_vmd)
@@ -198,13 +200,16 @@ def _dance_track(model: str | Path, dance_vmd: str | Path, n: int) -> tuple[Trac
     if head is None or hips is None:
         raise ValueError("model needs 頭 and 下半身/センター bones for camera tracking")
     wp, _ = rig.fk(bm.rot, bm.pos, n, only={head, hips})
-    return Track(wp[:, head], wp[:, hips], H, FPS), H
+    return Track(wp[:, head], wp[:, hips], H, FPS, points=body_points(m, rig, bm)), H
 
 
 def _vocal_activity_from_vmd(lipsync_vmd: str | Path, n: int) -> np.ndarray:
+    from .lipsync import MORPH_CANDIDATES
+
     mo = read_vmd(lipsync_vmd)
     act = np.zeros(n)
-    vow = set("あいうえお")
+    # every vowel morph name make_lipsync may write: あ/ア/a/A ... (a hiragana-only set missed the other three)
+    vow = {c for v in VOWELS for c in MORPH_CANDIDATES[v]}
     keys: dict[str, list[MorphKey]] = {}
     for k in mo.morphs:
         if k.name in vow:
@@ -221,6 +226,10 @@ def make_camera_vmd(song: str | Path, model: str | Path, dance_vmd: str | Path, 
                     aspect: str | float = "9:16", style: str = "dynamic", seed: int = 0, fov: int = 30,
                     shots: list[dict] | None = None, lipsync_vmd: str | Path | None = None,
                     start: float = 0.0, duration: float | None = None) -> dict:
+    """style 'dynamic' | 'calm' = MV cuts on downbeats; 'fancam' = one uncut 직캠 take (ignored if shots given).
+    Every shot reports the % of frames its promised body points are in frame, measured on the written VMD."""
+    from .review import framing, sample_camera
+
     a = analyze_song(song, start=start, duration=duration)
     n = int(math.ceil(a["duration"] * FPS)) + 1
     asp = _aspect(aspect)
@@ -234,11 +243,24 @@ def make_camera_vmd(song: str | Path, model: str | Path, dance_vmd: str | Path, 
                 x["end"] = y["start"]
         if not plan[-1]["end"]:
             plan[-1]["end"] = n / FPS
+    elif style == "fancam":
+        plan = None
     else:
         plan = plan_shots(a, n, FPS, seed=seed, vocal_activity=vocal, style=style)
-    motion, used = make_camera(track, plan, n, FPS, aspect=asp, fov=fov, seed=seed)
+    if plan is None:
+        beats = np.asarray(a["beats"], float)
+        be = np.asarray(a.get("beat_energy") or [0.5] * len(beats), float)[: len(beats)]
+        energy = np.interp(np.arange(n) / FPS, beats[: len(be)], be) if len(be) else None
+        motion, used = make_fancam(track, n, FPS, aspect=asp, fov=fov, seed=seed, energy=energy)
+    else:
+        motion, used = make_camera(track, plan, n, FPS, aspect=asp, fov=fov, seed=seed)
     write_vmd(motion, out_vmd)
-    return {"camera_vmd": str(out_vmd), "camera_keys": len(motion.cameras), "cuts": len(used), "shots": used,
+    cp = sample_camera(read_vmd(out_vmd), n)
+    rep = framing(cp, track.points, asp, H, shots=used)
+    for u, r in zip(used, rep if len(rep) == len(used) else []):
+        u["in_frame_pct"] = r["promised_in_frame_pct"]
+        u["all_promised_in_frame_pct"] = r["all_promised_in_frame_pct"]
+    return {"camera_vmd": str(out_vmd), "camera_keys": len(motion.cameras), "cuts": len(cp.cuts), "shots": used,
             "model_height_units": round(H, 2)}
 
 
