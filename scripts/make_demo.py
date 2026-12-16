@@ -1,7 +1,10 @@
-"""Regenerate the README demo exactly as an MCP client would: CC0 assets -> run_pipeline over stdio
--> docs/demo.mp4 + docs/demo.gif + docs/demo/*.vmd.
+"""Regenerate the README demo exactly as an MCP client would: CC0 assets -> run_pipeline over stdio, twice
+(the MV take with camera_style='dynamic' at full size, then the same call with camera_style='fancam' at 40 %)
+-> docs/demo.mp4 (MV take with sound) + docs/demo.gif (both takes side by side) + docs/demo/*.vmd.
 
-    uv run python scripts/make_demo.py /tmp/odoru-demo
+    uv run python scripts/make_demo.py <work_dir> [--mv-only]
+
+--mv-only renders just the MV take (the original core benchmark) and writes the single-take GIF.
 """
 
 import json
@@ -28,7 +31,21 @@ def payload(r):
     return json.loads(r.content[0].text)
 
 
-async def main(work: Path):
+async def run_job(c, args: dict) -> dict:
+    print("run_pipeline", json.dumps(args, indent=1), flush=True)
+    job = payload(await c.call_tool("run_pipeline", args))["job_id"]
+    while True:
+        st = payload(await c.call_tool("job_status", {"job_id": job, "log_lines": 1}))
+        print(f"{st['state']} {st['progress']:.2f} {st['message']}", flush=True)
+        if st["state"] in ("done", "failed"):
+            break
+        await anyio.sleep(10)
+    if st["state"] != "done":
+        raise SystemExit(json.dumps(st, indent=1))
+    return st["result"]
+
+
+async def main(work: Path, fancam: bool):
     model = make_mannequin(work / "mannequin" / "odoru_mannequin.pmx")
     song = make_song(work / "odoru_demo_song.wav", work / "odoru_demo_vocals.wav")
     args = {
@@ -36,40 +53,50 @@ async def main(work: Path):
         "vocals_path": str(work / "odoru_demo_vocals.wav"), "start": 3.0, "duration": 12.5,
         "style": "cute", "resolution": "shorts",
     }
-    print("run_pipeline", json.dumps(args, indent=1))
     params = StdioServerParameters(command=sys.executable, args=["-m", "odoru.server"], env=dict(os.environ))
+    results = {}
     async with Client(params, read_timeout_seconds=600) as c:
-        job = payload(await c.call_tool("run_pipeline", args))["job_id"]
-        while True:
-            st = payload(await c.call_tool("job_status", {"job_id": job, "log_lines": 1}))
-            print(f"{st['state']} {st['progress']:.2f} {st['message']}", flush=True)
-            if st["state"] in ("done", "failed"):
-                break
-            await anyio.sleep(10)
-    if st["state"] != "done":
-        raise SystemExit(json.dumps(st, indent=1))
-    (work / "result.json").write_text(json.dumps(st["result"], indent=1, ensure_ascii=False))
-    return st["result"]
+        t0 = time.time()
+        results["mv"] = await run_job(c, args)
+        results["mv_wall_s"] = round(time.time() - t0, 1)
+        if fancam:
+            t0 = time.time()
+            results["fancam"] = await run_job(c, args | {"out_dir": str(work / "fancam"), "camera_style": "fancam",
+                                                         "scale_percent": 40})
+            results["fancam_wall_s"] = round(time.time() - t0, 1)
+    (work / "result.json").write_text(json.dumps(results, indent=1, ensure_ascii=False))
+    return results
+
+
+def ff(*a: str) -> None:
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-threads", "4", *a], check=True)
 
 
 if __name__ == "__main__":
-    work = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/odoru-demo")
+    pos = [a for a in sys.argv[1:] if not a.startswith("--")]
+    fancam = "--mv-only" not in sys.argv
+    work = Path(pos[0] if pos else "odoru-demo").resolve()
     work.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    res = anyio.run(main, work)
-    video = res["video"]["video"]
+    res = anyio.run(main, work, fancam)
+    video = res["mv"]["video"]["video"]
     docs = ROOT / "docs"
     (docs / "demo").mkdir(parents=True, exist_ok=True)
     for n in ("dance.vmd", "lipsync.vmd", "camera.vmd"):
         shutil.copy(work / "out" / n, docs / "demo" / n)
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", video, "-vf", "scale=540:-2", "-c:v", "libx264", "-crf", "27",
-                    "-preset", "slow", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
-                    "-threads", "4", str(docs / "demo.mp4")], check=True)
+    ff("-i", video, "-vf", "scale=540:-2", "-c:v", "libx264", "-crf", "27", "-preset", "slow", "-pix_fmt", "yuv420p",
+       "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(docs / "demo.mp4"))
     pal = work / "palette.png"
-    vf = "fps=10,scale=280:-2:flags=lanczos"
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", video, "-vf", f"{vf},palettegen=max_colors=80:stats_mode=diff",
-                    str(pal)], check=True)
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", video, "-i", str(pal), "-lavfi",
-                    f"{vf}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle", str(docs / "demo.gif")],
-                   check=True)
+    if fancam:
+        shutil.copy(work / "fancam" / "camera.vmd", docs / "demo" / "camera_fancam.vmd")
+        both = work / "side_by_side.mp4"  # MV take | 8 px gap | fancam take, 240x426 each
+        ff("-i", video, "-i", res["fancam"]["video"]["video"], "-filter_complex",
+           "[0:v]scale=240:426:flags=lanczos[a];[1:v]scale=240:426:flags=lanczos,pad=248:426:8:0:color=0x1d1b26[b];"
+           "[a][b]hstack", "-an", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", str(both))
+        src, vf, colors, bayer = both, "fps=10", 48, 5  # 48 colours keep the 488 px GIF under 4 MB
+    else:
+        src, vf, colors, bayer = Path(video), "fps=10,scale=280:-2:flags=lanczos", 80, 4
+    ff("-i", str(src), "-vf", f"{vf},palettegen=max_colors={colors}:stats_mode=diff", str(pal))
+    ff("-i", str(src), "-i", str(pal), "-lavfi",
+       f"{vf}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale={bayer}:diff_mode=rectangle", str(docs / "demo.gif"))
     print("done in", round(time.time() - t0), "s:", docs / "demo.mp4", docs / "demo.gif")
