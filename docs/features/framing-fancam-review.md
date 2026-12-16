@@ -212,6 +212,20 @@ Tracked beats lag known onsets: kick clicks 23.4 / 26.1 / 23.7 ms (96/128/150 BP
 here. The pre-registered correction rule needs > 20 ms on all fixtures and the tick fixtures fail it, so `audio.py`
 stays as it is. The critic's 390 ms outlier did not reproduce. There is a systematic 15-36 ms positive lag.
 
+### Core baseline, before and after
+
+| | main e976abf (archived baseline) | this branch (end of work, under the shared heavy-job lock) |
+|---|---|---|
+| `uv run pytest` | 12 passed, 48.67 s | 23 passed (12 core + 11 new), 18.40 s; `test_camera_cuts_on_the_drop` and `test_procedural_groove_dips_on_the_beat` unchanged and passing |
+| hero (`scripts/make_demo.py`, run_pipeline over MCP stdio) | 148.7 s | 105.2 s; h264 1080x1920 + aac, 12.5 s |
+| lipsync.vmd sha256 | 43fa2bbc... | 43fa2bbc... (identical) |
+| dance.vmd sha256 | 71695c86... | 379cfd28... (changed by the beat accent, commit 8b12808; identical through the framing commit 1bd2dbc) |
+| camera.vmd sha256 | 990e405c... | 9591269c... (changed on purpose) |
+
+Wall times depend on what else the shared machine was doing; they are not a speed claim. The hero frames at 6.0 s and
+7.5 s, which cut the legs on main, now show the whole body down to the feet on the stage. `docs/demo/` was restored
+afterwards (the integrator regenerates it).
+
 ## Prior art (stars via `gh api` on 2026-12-17)
 
 | What | Where | Relation |
