@@ -1,0 +1,40 @@
+[project]
+name = "odoru-mcp"
+version = "0.1.0"
+description = "Song in, MMD video out: AI-free procedural or SMPL-driven dance.vmd + lipsync.vmd + camera.vmd, rendered headless in Blender with MMD Tools. MCP server + CLI."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Kwanghee Choi" }]
+requires-python = ">=3.11,<3.14"
+keywords = ["mmd", "mikumikudance", "vmd", "pmx", "blender", "mcp", "dance", "lipsync"]
+dependencies = [
+    "mcp>=2.3,<3",
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "librosa>=0.10.2",
+    "soundfile>=0.12",
+]
+
+[project.optional-dependencies]
+# Demucs vocal separation for lip sync on full songs (pulls PyTorch, ~1 GB+).
+vocals = ["demucs>=4.0.1"]
+
+[project.scripts]
+odoru-mcp = "odoru.server:main"
+odoru = "odoru.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/odoru"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

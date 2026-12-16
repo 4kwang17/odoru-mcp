@@ -1,0 +1,28 @@
+# python / uv
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+
+# renders, caches, scratch output
+renders/
+out/
+*.blend
+*.blend1
+.*_work/
+*.mp4
+!docs/*.mp4
+*.wav
+*.mp3
+*.npy
+*.vmd
+*.pmx
+!docs/**/*.vmd
+
+# secrets
+.env
+.env.*
