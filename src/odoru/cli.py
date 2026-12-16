@@ -43,6 +43,12 @@ def main(argv: list[str] | None = None) -> int:
     fix_names = ["foot_grounding", "clamp_limbs", "physics_substeps", "physics_warmup", "inflate_colliders"]
     s = sub.add_parser("setup", help="find Blender, install MMD Tools into odoru's own user dir, probe the engine")
     s.add_argument("--engine", default="eevee", choices=["eevee", "workbench", "cycles"])
+    s.add_argument("--download-blender", action="store_true",
+                   help="Linux x64: fetch the official Blender 4.5 LTS (sha256-pinned, ~378 MB) into ODORU_HOME first; "
+                        "elsewhere print where to download it")
+    s = sub.add_parser("doctor", help="check ffmpeg, Blender, MMD Tools, cache; print MCP client configs with absolute paths")
+    s.add_argument("--render-proof", action="store_true", help="also render a 2 s draft of the demo and ffprobe it")
+    s.add_argument("--json", action="store_true", help="machine-readable report")
     s = sub.add_parser("inspect", help="bones, morphs, physics and terms summary of a .pmx")
     s.add_argument("model")
     s = sub.add_parser("terms", help="quote terms-of-use clauses (AI use, redistribution, video, credit...)")
@@ -105,10 +111,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--style", default="cute", choices=["cute", "cool", "energetic"])
     s.add_argument("--energy", type=float, default=0.6)
     s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--engine", default="procedural", choices=["procedural", "smpl"],
+                   help="dance engine (smpl: retarget the --smpl-motion file)")
+    s.add_argument("--smpl-motion", help=".pkl/.npz with smpl_poses + smpl_trans (needed by --engine smpl)")
     s.add_argument("--resolution", default="shorts", choices=["shorts", "landscape", "square"])
     s.add_argument("--scale", type=int, default=100)
     s.add_argument("--quality", default="standard", choices=["draft", "standard", "high"])
+    s.add_argument("--look", default="toon", choices=["toon", "mmd"])
     s.add_argument("--palette", default="dusk", choices=["dusk", "night"])
+    s.add_argument("--camera-style", default="dynamic", choices=["dynamic", "calm"])
     s.add_argument("--render-engine", default="eevee", choices=["eevee", "workbench", "cycles"],
                    help="Blender engine (cycles/workbench if EEVEE does not run headless here)")
     s.add_argument("--separation", default="auto", choices=["auto", "demucs", "dsp", "none"])
@@ -116,16 +127,58 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--vocals", help="a cappella / vocal stem for lip sync (skips separation)")
     s.add_argument("--choreography", help="JSON list or file: [{start,move,beats,intensity,mirror}]")
     s.add_argument("--shots", help="JSON list or file: [{start,shot,move,yaw,elevation,zoom}]")
+    s.add_argument("--expressions", help="JSON list or file: [{start,end,emotion,weight}]")
     s.add_argument("--no-render", action="store_true")
     s.add_argument("--no-fix", nargs="*", choices=fix_names)
     s = sub.add_parser("demo-assets", help="write the CC0 demo mannequin .pmx and synth song")
     s.add_argument("--out-dir", required=True)
 
     a = ap.parse_args(argv)
+    if a.cmd == "doctor":
+        from . import doctor
+
+        return doctor.main(render_proof=a.render_proof, as_json=a.json)
+    try:
+        _preflight(a)
+        r = _dispatch(a, api)
+    except Exception as e:  # noqa: BLE001  - the same cause + fix text the MCP tools return
+        from .errors import ToolError, to_tool_error
+
+        print(f"odoru {a.cmd}: {e if isinstance(e, ToolError) else to_tool_error(e, a.cmd)}", file=sys.stderr)
+        return 1
+    print(json.dumps(r, ensure_ascii=False, indent=1, default=str))
+    return 0 if not (isinstance(r, dict) and r.get("ok") is False) else 1
+
+
+# CLI command -> MCP tool name, and CLI option -> tool parameter name, so the CLI runs the same preflight checks
+# (missing files, PMD/archives, smpl_motion, ffmpeg, Blender >= 4.2) before any output folder is created.
+_TOOL_OF = {"pipeline": "run_pipeline", "render": "render_video", "preview": "render_preview", "dance": "generate_dance",
+            "camera": "make_camera_vmd", "lipsync": "make_lipsync_vmd", "analyze": "analyze_song",
+            "inspect": "inspect_model", "terms": "check_model_terms"}
+_PARAM_OF = {"song": "song_path", "model": "model_path", "vocals": "vocals_path", "stage": "stage_path",
+             "dance": "dance_vmd", "lipsync": "lipsync_vmd", "camera": "camera_vmd", "smpl_motion": "smpl_motion",
+             "engine": "engine"}
+
+
+def _preflight(a) -> None:
+    tool = _TOOL_OF.get(a.cmd)
+    if tool is None:
+        return
+    from . import preflight
+
+    args = {_PARAM_OF[k]: v for k, v in vars(a).items() if k in _PARAM_OF}  # None = not given
+    if a.cmd == "pipeline":
+        args["render"] = not a.no_render
+    if tool in preflight.RENDER_TOOLS:
+        args.pop("engine", None)  # render/preview --engine is the Blender engine, not the dance engine
+    preflight.check(tool, args)
+
+
+def _dispatch(a, api):
     if a.cmd == "setup":
         from . import blender
 
-        r = blender.probe(a.engine)
+        r = blender.setup(a.engine, download=a.download_blender, progress=_progress)
     elif a.cmd == "inspect":
         r = api.inspect_model(a.model)
     elif a.cmd == "terms":
@@ -164,11 +217,13 @@ def main(argv: list[str] | None = None) -> int:
                              preview_times=times, progress=_progress)
     elif a.cmd == "pipeline":
         r = api.run_pipeline(a.song, a.model, a.out_dir, style=a.style, energy=a.energy, seed=a.seed,
-                             vocal_separation=a.separation, resolution=a.resolution, scale_percent=a.scale,
-                             palette=a.palette, render_engine=a.render_engine, quality=a.quality,
-                             fixups=_fixups(a), start=a.start,
+                             engine=a.engine, smpl_motion=a.smpl_motion,
+                             vocal_separation=a.separation, camera_style=a.camera_style, resolution=a.resolution,
+                             scale_percent=a.scale, look=a.look, palette=a.palette, render_engine=a.render_engine,
+                             quality=a.quality, fixups=_fixups(a), start=a.start,
                              duration=a.duration, stage=a.stage, render=not a.no_render, vocals_path=a.vocals,
-                             choreography=_json_arg(a.choreography), shots=_json_arg(a.shots), progress=_progress)
+                             choreography=_json_arg(a.choreography), shots=_json_arg(a.shots),
+                             expressions=_json_arg(a.expressions), progress=_progress)
     elif a.cmd == "demo-assets":
         from .demo_assets import make_mannequin, make_song
 
@@ -177,10 +232,8 @@ def main(argv: list[str] | None = None) -> int:
              "song": str(make_song(d / "odoru_demo_song.wav", d / "odoru_demo_vocals.wav")),
              "vocals": str(d / "odoru_demo_vocals.wav"), "license": "CC0 1.0 (generated by code)"}
     else:  # pragma: no cover
-        ap.error("unknown command")
-        return 2
-    print(json.dumps(r, ensure_ascii=False, indent=1, default=str))
-    return 0
+        raise ValueError(f"unknown command {a.cmd}")
+    return r
 
 
 if __name__ == "__main__":
