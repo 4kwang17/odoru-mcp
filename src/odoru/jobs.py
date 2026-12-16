@@ -10,6 +10,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .errors import hint_for
+
 
 @dataclass
 class Job:
@@ -23,6 +25,7 @@ class Job:
     log: deque = field(default_factory=lambda: deque(maxlen=60))
     result: Any = None
     error: str | None = None
+    hint: str | None = None  # how to fix a failure (errors.hint_for)
     created: float = field(default_factory=time.time)
     started: float | None = None
     finished: float | None = None
@@ -52,6 +55,7 @@ class Job:
             "log_tail": list(self.log)[-log_lines:],
             "result": self.result,
             "error": self.error,
+            "hint": self.hint,
         }
 
 
@@ -77,9 +81,11 @@ class JobManager:
                     job.progress = 1.0
                     job.update("done", 1.0, "finished")
                 except Exception as e:  # noqa: BLE001
-                    job.state = "failed"
                     job.error = f"{type(e).__name__}: {e}"
                     job.log.append(traceback.format_exc()[-1500:])
+                    msg = str(e)  # odoru's own messages carry their fix after 'Fix:'
+                    job.hint = msg.split("\nFix:", 1)[1].strip() if "\nFix:" in msg else hint_for(e)
+                    job.state = "failed"  # last: a poll that sees 'failed' also sees error + hint
                 finally:
                     job.finished = time.time()
 
@@ -90,5 +96,5 @@ class JobManager:
         return self.jobs.get(job_id)
 
     def list(self) -> list[dict]:
-        return [{"job_id": j.id, "kind": j.kind, "state": j.state, "progress": round(j.progress, 3)}
-                for j in sorted(self.jobs.values(), key=lambda j: j.created)]
+        return [{"job_id": j.id, "kind": j.kind, "state": j.state, "progress": round(j.progress, 3), "error": j.error,
+                 "hint": j.hint} for j in sorted(self.jobs.values(), key=lambda j: j.created)]
