@@ -74,3 +74,39 @@ Outcomes:
    * regenerate `docs/demo/dance.vmd` and `camera.vmd` in a separate commit;
    * report BAS against the true grid before and after.
 3. Otherwise leave `audio.py` untouched and document why.
+
+## Pre-registered: one beat-accent attempt (written before it was coded or run)
+
+Written after the four rules above and after seeing only the baseline (unchanged dance) numbers listed in the
+disclosure and the reconciler's reproduction (Bailando settings, true grid: odoru 0.168 vs half-shift 0.402 vs
+random 0.162, 2/9 runs above the shift). One more baseline observation before writing this: on the hero take, the
+MMD-space motion (after retargeting and fix-ups, 30 fps, smoothing 2.5 frames) has its kinematic beats concentrated
+on the half-beat (vector strength R = 0.81, histogram peak in the bin centred on phase 0.5).
+
+**The change (exactly one attempt).** A time warp of the beat index that drives every procedural move:
+
+    b_warped = b - s * sin(2*pi*b) / (2*pi)
+
+The phase speed becomes `1 - s*cos(2*pi*b)`: `(1 - s)` on each beat, `(1 + s)` on each half-beat. Integer and
+half-integer beats map to themselves, so move boundaries and every authored accent stay where they are; motion
+eases into each beat and out of it. It is monotonic for `s <= 1`.
+
+**Strength, chosen before any BAS run, by the naturalness guard alone.** `s` is the largest value in
+{1.0, 0.75, 0.5, 0.25} whose mean SMPL-joint jerk is at most 1.5 x the baseline's. Jerk is the third finite
+difference of the 24 SMPL joint positions (metres) times fps^3, at 30 fps, averaged over joints, frames and the 9 runs
+(hero segment 3.0 s + 12.5 s, styles cute/cool/energetic, seeds 0/1/2). `scripts/bench_beats.py --select-strength`
+prints only the jerk ratios. If no value passes, the change is dropped without a BAS run. This is a dose-finding
+step on the side-effect measure only, like a phase I trial before the efficacy test; BAS is computed once, for the
+selected `s`.
+
+**Keep rule.** The change stays only if all of these hold for the selected `s`:
+
+1. the jerk guard above (mean jerk <= 1.5 x baseline);
+2. rules 1-4 above on the true 128 BPM grid, under **both** readings of Bailando's definition:
+   (a) motion generated at 60 fps with Bailando's exact constants (smoothing sigma 5 frames, BAS sigma 3 frames), as
+   the reconciler ran it, and (b) the literal reading written above (30 fps, smoothing 2.5 frames, sigma 1.5 frames);
+3. three preview frames of the warped hero dance (Blender, <= 40 % scale), inspected by eye, show no visible artefact
+   (pops, foot sliding, limbs through the body). This render happens only if 1 and 2 pass.
+
+If any fails, `src/odoru/dance/procedural.py` is reverted and the README must say "beat-timed moves planned in bars",
+not "on the beat" or "beat-synced".
