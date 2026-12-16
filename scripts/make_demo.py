@@ -2,9 +2,14 @@
 (the MV take with camera_style='dynamic' at full size, then the same call with camera_style='fancam' at 40 %)
 -> docs/demo.mp4 (MV take with sound) + docs/demo.gif (both takes side by side) + docs/demo/*.vmd.
 
-    uv run python scripts/make_demo.py <work_dir> [--mv-only]
+    uv run python scripts/make_demo.py <work_dir> [--mv-only] [--compose-only]
 
 --mv-only renders just the MV take (the original core benchmark) and writes the single-take GIF.
+--compose-only skips the two tool calls and rebuilds docs/ from a work_dir this script already rendered into.
+
+The side-by-side GIF labels each half in review_take's 5x7 pencil type (no font file) and starts its loop at the
+MV take's first cut, the punch-in on the drop, so its first frame already shows the two cameras differ. The loop
+is still seamless: the GIF ends on the frame before the one it starts with. demo.mp4 stays in song order.
 """
 
 import json
@@ -72,13 +77,29 @@ def ff(*a: str) -> None:
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-threads", "4", *a], check=True)
 
 
+def tag(path: Path, text: str) -> Path:
+    """A paper label with pencil type, in review_take's storyboard style."""
+    from odoru.review import INK, PAPER, _Canvas
+
+    cv = _Canvas(12 * len(text) + 10, 24, PAPER)
+    cv.text(6, 5, text, INK, 2)
+    cv.frame(0, 0, cv.w, cv.h, INK, 1)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{cv.w}x{cv.h}",
+                    "-i", "-", "-frames:v", "1", str(path)], input=cv.a.tobytes(), check=True)
+    return path
+
+
 if __name__ == "__main__":
     pos = [a for a in sys.argv[1:] if not a.startswith("--")]
     fancam = "--mv-only" not in sys.argv
     work = Path(pos[0] if pos else "odoru-demo").resolve()
     work.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    res = anyio.run(main, work, fancam)
+    if "--compose-only" in sys.argv:
+        res = json.loads((work / "result.json").read_text(encoding="utf-8"))
+        fancam = "fancam" in res
+    else:
+        res = anyio.run(main, work, fancam)
     video = res["mv"]["video"]["video"]
     docs = ROOT / "docs"
     (docs / "demo").mkdir(parents=True, exist_ok=True)
@@ -89,10 +110,17 @@ if __name__ == "__main__":
     pal = work / "palette.png"
     if fancam:
         shutil.copy(work / "fancam" / "camera.vmd", docs / "demo" / "camera_fancam.vmd")
-        both = work / "side_by_side.mp4"  # MV take | 8 px gap | fancam take, 240x426 each
-        ff("-i", video, "-i", res["fancam"]["video"]["video"], "-filter_complex",
+        both = work / "side_by_side.mp4"  # MV take | 8 px gap | fancam take, 240x426 each, labelled
+        shots = res["mv"]["camera"]["shots"]
+        k = round(shots[1]["start_s"] * 30) if len(shots) > 1 else 0  # 30 fps frame of the first MV cut
+        ff("-i", video, "-i", res["fancam"]["video"]["video"],
+           "-i", str(tag(work / "tag_mv.png", "DYNAMIC: MV CUTS")),
+           "-i", str(tag(work / "tag_fancam.png", "FANCAM: ONE TAKE")), "-filter_complex",
            "[0:v]scale=240:426:flags=lanczos[a];[1:v]scale=240:426:flags=lanczos,pad=248:426:8:0:color=0x1d1b26[b];"
-           "[a][b]hstack", "-an", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", str(both))
+           "[a][b]hstack[h];[h][2:v]overlay=6:6[h2];[h2][3:v]overlay=254:6"
+           + (f",split[s1][s2];[s1]trim=start_frame={k},setpts=PTS-STARTPTS[p];"
+              f"[s2]trim=end_frame={k},setpts=PTS-STARTPTS[q];[p][q]concat=n=2:v=1:a=0" if k > 0 else ""),
+           "-an", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", str(both))
         src, vf, colors, bayer = both, "fps=10", 48, 5  # 48 colours keep the 488 px GIF under 4 MB
     else:
         src, vf, colors, bayer = Path(video), "fps=10,scale=280:-2:flags=lanczos", 80, 4

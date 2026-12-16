@@ -42,10 +42,10 @@ commands and full tables are in [docs/features/](docs/features/).
 ### Framing, fancam, review ([details](docs/features/framing-fancam-review.md))
 
 - Full-body shots keep head-top and both toes in frame: 171/171 bench shots at 100 % (before: 0/171 passing,
-  28.2 % of frames). The camera stays ≥ 0.1 model heights above the floor in 100 % of 22,734 frames.
+  28.9 % of frames on the shipped dance; 28.2 % before the beat-accent change). The camera stays ≥ 0.1 model heights above the floor in 100 % of 22,734 frames.
 - `camera_style="fancam"`: one uncut take, whole body in frame in 100 % of 54 bench takes, byte-identical per
   seed.
-- `review_take` tool and `odoru review`: render-free QA as JSON plus one storyboard PNG, about 1 s.
+- `review_take` tool and `odoru review`: render-free QA as JSON plus one storyboard PNG, 1-2 s.
 - A take that starts mid-bar no longer cuts 100.9 ms off the beat.
 - `make_camera_vmd` reports `cuts` as the number of cuts (it was the number of shots) and each shot's measured
   in-frame %.
@@ -69,6 +69,20 @@ commands and full tables are in [docs/features/](docs/features/).
   issue templates, CONTRIBUTING.
 - `docs/fixups.png`: the substeps pair was dropped (no visible difference); the colliders pair is captioned as
   standing, not "during a kick".
+
+- Independent re-check before launch (fresh clone, cold uv cache, empty `ODORU_HOME`) fixed four things:
+  - `review_take`'s own errors (a `.wav` as `model_path`, a dance VMD as `camera_vmd`, a file that is not a VMD)
+    came back without a `Fix:` line, and the CLI called them "probably an odoru bug". They now carry a fix like
+    every other tool. Regression test: `test_review_take_errors_carry_fix_line`.
+  - `odoru doctor` counted cached song analyses in `~/.cache/odoru` instead of `$ODORU_HOME`. Regression test:
+    `test_doctor_counts_analyses_in_odoru_home`.
+  - The storyboard labelled inferred full-body shots `#1 FULL BOD` (cut to the panel width); now `#1 FULL`.
+  - Demo GIF: each half is labelled, and the loop starts at the MV take's punch-in on the drop, so the first frame
+    already shows the two cameras differ. Re-composed from a fresh render with byte-identical VMDs
+    (`scripts/make_demo.py --compose-only`).
+- README: comparison rows for mmd-mcp (it writes keys and exports AVI through MMD.exe) and mmdance (it retargets
+  existing VMDs onto Mixamo rigs) corrected; framing numbers re-measured on the shipped dance (28.9 %, 92.2 %);
+  timings given as ranges across runs and load.
 
 Core check (same machine, same day, under one shared heavy-job lock):
 

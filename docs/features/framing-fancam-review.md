@@ -74,7 +74,7 @@ written as VMD, read back, sampled per frame and projected.
 
 | shots | before: frames with all promised points in frame | shots < threshold | after | shots < threshold |
 |---|---|---|---|---|
-| wide/full/low_hero/high (171) | 28.2 % (min 0.0 %) | 171 | 100.0 % (min 100.0 %) | 0 |
+| wide/full/low_hero/high (171) | 28.2 % (min 0.0 %); 28.9 % re-run on the shipped dance | 171 | 100.0 % (min 100.0 %) | 0 |
 | medium (27) | 98.6 % (min 81.2 %) | 1 | 100.0 % | 0 |
 | close (72) | 100.0 % | 0 | 100.0 % | 0 |
 
