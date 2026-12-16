@@ -11,6 +11,8 @@ is +X.
 
 from __future__ import annotations
 
+import collections
+import importlib
 import pickle
 from pathlib import Path
 
@@ -78,18 +80,70 @@ def fk(local_rot: np.ndarray, trans: np.ndarray) -> tuple[np.ndarray, np.ndarray
     return wp, wr
 
 
+def _numpy_attr(sub: str, name: str):
+    for mod in (f"numpy._core.{sub}", f"numpy.core.{sub}"):  # numpy 2 moved numpy.core -> numpy._core
+        try:
+            return getattr(importlib.import_module(mod), name)
+        except (ImportError, AttributeError):
+            continue
+    raise pickle.UnpicklingError(f"numpy has no {sub}.{name}")
+
+
+def _latin1_encode(obj, encoding="latin1"):
+    """Protocol-2 pickles written by Python 3 store bytes as _codecs.encode(str, 'latin1'); allow only that codec."""
+    if str(encoding).lower().replace("-", "").replace("_", "") not in ("latin1", "iso88591"):
+        raise ValueError(f"refusing _codecs.encode with codec {encoding!r} in a motion pickle")
+    return obj.encode("latin1")
+
+
+class _MotionUnpickler(pickle.Unpickler):
+    """Loads only numpy arrays/dtypes/scalars and builtin containers and scalars. Anything else, e.g. a
+    __reduce__ that names os.system, is refused in find_class, before any object is built or called."""
+
+    BUILTINS = {"dict", "list", "tuple", "set", "frozenset", "int", "float", "complex", "bool", "str", "bytes",
+                "bytearray"}
+    NUMPY = {("multiarray", "_reconstruct"), ("multiarray", "scalar"), ("numeric", "_frombuffer")}
+
+    def find_class(self, module: str, name: str):
+        if module in ("builtins", "__builtin__") and name in self.BUILTINS:
+            return getattr(__import__("builtins"), name)
+        if module == "collections" and name == "OrderedDict":
+            return collections.OrderedDict
+        if module == "numpy" and name in ("ndarray", "dtype"):
+            return getattr(np, name)
+        for prefix in ("numpy.core.", "numpy._core."):
+            if module.startswith(prefix) and (module[len(prefix):], name) in self.NUMPY:
+                return _numpy_attr(module[len(prefix):], name)
+        if module == "_codecs" and name == "encode":
+            return _latin1_encode
+        raise ValueError(f"refusing to unpickle {module}.{name}: a motion .pkl may only contain numpy arrays and "
+                         "plain dicts/lists/numbers (re-save it with numpy.savez to load it as .npz)")
+
+    def persistent_load(self, pid):  # noqa: ARG002
+        raise ValueError("refusing a motion pickle with persistent ids")
+
+
+def safe_load_pickle(path: str | Path):
+    """pickle.load restricted to numpy arrays and builtin containers/scalars (no code execution)."""
+    with open(path, "rb") as f:
+        return _MotionUnpickler(f, encoding="latin1").load()
+
+
 def load_smpl_motion(path: str | Path, fps: float | None = None, up_axis: str = "y", target_fps: float = 30.0):
     """Load SMPL motion from .pkl/.npz (EDGE / AIST++ / AMASS style keys).
 
     Accepts smpl_poses|poses|pose (N,72+) axis-angle or (N,24,3), and
     smpl_trans|trans|transl (N,3). Returns (local quats (M,24,4), trans (M,3), fps).
+    .pkl files go through a restricted unpickler (numpy arrays and plain containers only); anything that would
+    import other code raises ValueError without running it. AIST++ files carry no fps key: pass fps=60.
     """
     path = Path(path)
     if path.suffix == ".npz":
         data = dict(np.load(path, allow_pickle=False))
     else:
-        with open(path, "rb") as f:
-            data = pickle.load(f)
+        data = safe_load_pickle(path)
+        if not isinstance(data, dict):
+            raise ValueError(f"{path}: expected a dict of arrays in the pickle, got {type(data).__name__}")
     poses = None
     for k in ("smpl_poses", "poses", "pose", "full_pose_aa"):
         if k in data:
