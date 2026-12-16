@@ -47,7 +47,7 @@ with other jobs). The fancam take at 40 % size took 40.1 s. Re-running the scrip
 - **`video.mp4`.** MMD Tools imports the model (and an optional stage) into headless Blender. odoru adds physics
   fix-ups, bakes rigid bodies, renders a toon look and muxes the original song.
 - **Your own dance VMD passes through intact.** Bezier curves, IK on/off keys and morphs reach Blender unchanged
-  apart from a 2 s physics pre-roll.
+  apart from a 2 s physics pre-roll (checked key by key on a hand-built fixture; see below).
 
 **The MCP client's model is the choreographer and director.** Every step takes structured cues: a `choreography`
 (moves with start times), `shots` (camera grammar) and `expressions` (emotion cues). With no cues it falls back to
@@ -89,7 +89,7 @@ You need **ffmpeg**, **[uv](https://docs.astral.sh/uv/)** and **Blender 4.2+**.
 #    It prints configs with absolute paths for Claude Code, Claude Desktop, Cursor and VS Code.
 uvx --from git+https://github.com/4kwang17/odoru-mcp odoru doctor
 
-# 2. No Blender, or Ubuntu's apt Blender (3.0.1 on 22.04, 4.0.2 on 24.04 is too old)? On Linux x64:
+# 2. No Blender, or only Ubuntu's apt Blender (3.0.1 on 22.04 and 4.0.2 on 24.04 are too old)? On Linux x64:
 uvx --from git+https://github.com/4kwang17/odoru-mcp odoru setup --download-blender
 #    Fetches the official Blender 4.5.18 LTS (378 MB, sha256-pinned) into ~/.cache/odoru, installs MMD Tools and
 #    probes the renderer: 45.6 s on a fresh account here. On macOS/Windows install Blender yourself and set

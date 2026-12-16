@@ -15,6 +15,10 @@ uv run pytest                  # the stdio end-to-end render is skipped without 
 No Blender? On Linux x64, `uv run odoru setup --download-blender` fetches the official 4.5 LTS build into
 `~/.cache/odoru`.
 
+To try the packaged server the way users get it, install from your committed checkout:
+`uvx --refresh-package odoru-mcp --from git+file://$PWD odoru-mcp`. A plain `uvx --from .` may reuse an older
+cached build of the same path.
+
 ## Tests: lean on purpose
 
 - **One test per rule.** A rule is a behaviour a user relies on, e.g. "full-body shots keep both toes in frame" or
