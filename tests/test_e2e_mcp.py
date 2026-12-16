@@ -1,6 +1,6 @@
 """End-to-end smoke test: start the MCP server over stdio with the official SDK client, list the tools,
-run the one-shot pipeline on the CC0 demo assets (4 s, 20 % resolution) and ffprobe the MP4.
-Skipped when Blender is not installed."""
+get the CC0 demo assets from make_demo_assets, run the one-shot pipeline on them (4 s, 20 % resolution, draft)
+and ffprobe the MP4. Skipped when Blender is not installed."""
 
 import json
 import os
@@ -13,7 +13,6 @@ import anyio
 import pytest
 
 from odoru.blender import find_blender
-from odoru.demo_assets import make_mannequin, make_song
 
 pytestmark = pytest.mark.skipif(find_blender() is None or shutil.which("ffprobe") is None,
                                 reason="needs Blender and ffprobe")
@@ -30,8 +29,6 @@ def test_mcp_stdio_pipeline(tmp_path):
     from mcp.client.client import Client
     from mcp.client.stdio import StdioServerParameters
 
-    model = make_mannequin(tmp_path / "m" / "mannequin.pmx")
-    song = make_song(tmp_path / "song.wav")
     out = tmp_path / "out"
 
     async def run():
@@ -39,9 +36,12 @@ def test_mcp_stdio_pipeline(tmp_path):
         async with Client(params, read_timeout_seconds=600) as client:
             tools = {t.name for t in (await client.list_tools()).tools}
             assert {"run_pipeline", "job_status", "generate_dance", "make_lipsync_vmd", "make_camera_vmd",
-                    "render_video", "inspect_model", "check_model_terms"} <= tools
+                    "render_video", "inspect_model", "check_model_terms", "make_demo_assets"} <= tools
+            t0 = time.perf_counter()
+            assets = _payload(await client.call_tool("make_demo_assets", {"out_dir": str(tmp_path / "demo")}))
+            assert time.perf_counter() - t0 < 5.0
             r = _payload(await client.call_tool("run_pipeline", {
-                "song_path": str(song), "model_path": str(model), "out_dir": str(out),
+                "song_path": assets["song_path"], "model_path": assets["model_path"], "out_dir": str(out),
                 "start": 7.0, "duration": 4.0, "scale_percent": 20, "quality": "draft"}))
             job = r["job_id"]
             deadline = time.time() + 1500
