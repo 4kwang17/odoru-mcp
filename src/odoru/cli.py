@@ -83,7 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--dance", required=True)
     s.add_argument("--out", required=True)
     s.add_argument("--aspect", default="9:16")
-    s.add_argument("--style", default="dynamic", choices=["dynamic", "calm"])
+    s.add_argument("--style", default="dynamic", choices=["dynamic", "calm", "fancam"],
+                   help="dynamic/calm: MV cuts on downbeats; fancam: one uncut take")
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--lipsync")
     s.add_argument("--shots", help="JSON list or file: [{start,shot,move,yaw,elevation,zoom}]")
@@ -114,12 +115,14 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--engine", default="procedural", choices=["procedural", "smpl"],
                    help="dance engine (smpl: retarget the --smpl-motion file)")
     s.add_argument("--smpl-motion", help=".pkl/.npz with smpl_poses + smpl_trans (needed by --engine smpl)")
+    s.add_argument("--smpl-fps", type=float, help="fps of --smpl-motion when the file has no fps key (AIST++: 60)")
+    s.add_argument("--smpl-up", default="y", choices=["y", "z"])
     s.add_argument("--resolution", default="shorts", choices=["shorts", "landscape", "square"])
     s.add_argument("--scale", type=int, default=100)
     s.add_argument("--quality", default="standard", choices=["draft", "standard", "high"])
     s.add_argument("--look", default="toon", choices=["toon", "mmd"])
     s.add_argument("--palette", default="dusk", choices=["dusk", "night"])
-    s.add_argument("--camera-style", default="dynamic", choices=["dynamic", "calm"])
+    s.add_argument("--camera-style", default="dynamic", choices=["dynamic", "calm", "fancam"])
     s.add_argument("--render-engine", default="eevee", choices=["eevee", "workbench", "cycles"],
                    help="Blender engine (cycles/workbench if EEVEE does not run headless here)")
     s.add_argument("--separation", default="auto", choices=["auto", "demucs", "dsp", "none"])
@@ -130,6 +133,16 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--expressions", help="JSON list or file: [{start,end,emotion,weight}]")
     s.add_argument("--no-render", action="store_true")
     s.add_argument("--no-fix", nargs="*", choices=fix_names)
+    s = sub.add_parser("review", help="check a take without rendering: framing, cuts, feet, mouth, beats + storyboard PNG")
+    common(s)
+    s.add_argument("--dance", required=True)
+    s.add_argument("--camera", required=True)
+    s.add_argument("--out", help="storyboard PNG (default: <camera>_review.png)")
+    s.add_argument("--aspect", default="9:16", choices=["9:16", "16:9", "1:1"])
+    s.add_argument("--lipsync")
+    s.add_argument("--vocals")
+    s.add_argument("--grid-bpm", type=float, help="true tempo, if known: also score cuts/beats against that grid")
+    s.add_argument("--grid-offset", type=float, default=0.0, help="song time (s) of a bar-1 downbeat of that grid")
     s = sub.add_parser("demo-assets", help="write the CC0 demo mannequin .pmx and synth song")
     s.add_argument("--out-dir", required=True)
 
@@ -154,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
 # (missing files, PMD/archives, smpl_motion, ffmpeg, Blender >= 4.2) before any output folder is created.
 _TOOL_OF = {"pipeline": "run_pipeline", "render": "render_video", "preview": "render_preview", "dance": "generate_dance",
             "camera": "make_camera_vmd", "lipsync": "make_lipsync_vmd", "analyze": "analyze_song",
-            "inspect": "inspect_model", "terms": "check_model_terms"}
+            "inspect": "inspect_model", "terms": "check_model_terms", "review": "review_take"}
 _PARAM_OF = {"song": "song_path", "model": "model_path", "vocals": "vocals_path", "stage": "stage_path",
              "dance": "dance_vmd", "lipsync": "lipsync_vmd", "camera": "camera_vmd", "smpl_motion": "smpl_motion",
              "engine": "engine"}
@@ -217,13 +230,20 @@ def _dispatch(a, api):
                              preview_times=times, progress=_progress)
     elif a.cmd == "pipeline":
         r = api.run_pipeline(a.song, a.model, a.out_dir, style=a.style, energy=a.energy, seed=a.seed,
-                             engine=a.engine, smpl_motion=a.smpl_motion,
-                             vocal_separation=a.separation, camera_style=a.camera_style, resolution=a.resolution,
+                             engine=a.engine, smpl_motion=a.smpl_motion, smpl_fps=a.smpl_fps,
+                             smpl_up_axis=a.smpl_up, vocal_separation=a.separation, camera_style=a.camera_style, resolution=a.resolution,
                              scale_percent=a.scale, look=a.look, palette=a.palette, render_engine=a.render_engine,
                              quality=a.quality, fixups=_fixups(a), start=a.start,
                              duration=a.duration, stage=a.stage, render=not a.no_render, vocals_path=a.vocals,
                              choreography=_json_arg(a.choreography), shots=_json_arg(a.shots),
                              expressions=_json_arg(a.expressions), progress=_progress)
+    elif a.cmd == "review":
+        from .review import review_take
+
+        cam = Path(a.camera)
+        r = review_take(a.song, a.model, a.dance, cam, a.out or cam.with_name(cam.stem + "_review.png"),
+                        {"9:16": 9 / 16, "16:9": 16 / 9, "1:1": 1.0}[a.aspect], a.lipsync, a.vocals, None, a.start,
+                        a.duration, a.grid_bpm, a.grid_offset)
     elif a.cmd == "demo-assets":
         from .demo_assets import make_mannequin, make_song
 

@@ -1,4 +1,4 @@
-"""Deterministic, beat-synced procedural dance engine (no GPU, no weights).
+"""Deterministic, beat-timed procedural dance engine (no GPU, no weights).
 
 Moves are authored in SMPL joint space (T-pose rest, +Z forward, +X = body's
 left) as functions of the beat phase, so their output goes through exactly

@@ -36,7 +36,7 @@ def test_mcp_stdio_pipeline(tmp_path):
         async with Client(params, read_timeout_seconds=600) as client:
             tools = {t.name for t in (await client.list_tools()).tools}
             assert {"run_pipeline", "job_status", "generate_dance", "make_lipsync_vmd", "make_camera_vmd",
-                    "render_video", "inspect_model", "check_model_terms", "make_demo_assets"} <= tools
+                    "render_video", "inspect_model", "check_model_terms", "make_demo_assets", "review_take"} <= tools
             t0 = time.perf_counter()
             assets = _payload(await client.call_tool("make_demo_assets", {"out_dir": str(tmp_path / "demo")}))
             assert time.perf_counter() - t0 < 5.0

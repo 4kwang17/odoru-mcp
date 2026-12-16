@@ -4,9 +4,7 @@ No LLM or paid API is called from here."""
 
 from __future__ import annotations
 
-import importlib
 import json
-import logging
 import subprocess
 import tempfile
 from pathlib import Path
@@ -79,7 +77,8 @@ class ExpressionItem(BaseModel):
 
 class Fixups(BaseModel):
     foot_grounding: bool = Field(True, description="Pin 足ＩＫ to the floor during detected contacts, flat soles, no floor penetration")
-    clamp_limbs: bool = Field(True, description="Keep upper arms out of the torso/skirt, keep feet from crossing")
+    clamp_limbs: bool = Field(True, description="Keep upper arms >= 12 deg away from the torso and push a foot in "
+                                                "the air back when the feet cross (planted feet are not moved)")
     physics_substeps: bool = Field(True, description="Raise rigid-body substeps (>=20) and solver iterations (>=40)")
     physics_warmup: bool = Field(True, description="2 s pre-roll from rest pose so hair/skirt settle before frame 0")
     inflate_colliders: bool = Field(True, description="Enlarge bone-following (body) colliders by 12% against clipping")
@@ -236,11 +235,13 @@ async def make_lipsync_vmd(song_path: Path_, out_vmd: Path_, model_path: str | N
                                sections, 30.0, name, vocals_path))
 
 
-@mcp.tool(description="Song + model -> dance.vmd. engine='procedural' (default, no GPU): beat-synced move library "
-                      "planned from sections/drops (style, energy, seed) or from your `choreography`. engine='smpl': "
-                      "retarget an SMPL motion file you produced with a music-to-dance model (e.g. EDGE output .pkl "
-                      "with smpl_poses/smpl_trans) onto the model. Both go through SMPL->MMD retargeting (T->A pose, "
-                      "bone lengths, foot IK keys) and the motion fix-ups. Returns the move plan.")
+@mcp.tool(description="Song + model -> dance.vmd. engine='procedural' (default, no GPU, ~1 s): 14 hand-written "
+                      "moves planned in bars from the song's beats, sections and drops (style, energy, seed) or from "
+                      "your `choreography`, with the motion eased into every beat. engine='smpl': retarget an SMPL "
+                      "motion file (mocap such as AIST++, or a music-to-dance model's output such as EDGE: .pkl/.npz "
+                      "with smpl_poses + smpl_trans) onto the model; pass smpl_fps when the file has no fps key "
+                      "(AIST++ is 60). Both go through SMPL->MMD retargeting (T->A pose, bone lengths, foot IK keys) "
+                      "and the motion fix-ups. Returns the move plan.")
 async def generate_dance(song_path: Path_, model_path: Path_, out_vmd: Path_,
                          engine: Literal["procedural", "smpl"] = "procedural",
                          style: Literal["cute", "cool", "energetic"] = "cute",
@@ -250,16 +251,20 @@ async def generate_dance(song_path: Path_, model_path: Path_, out_vmd: Path_,
                          fixups: Fixups | None = None, start: float = 0.0, duration: float | None = None) -> dict:
     return _dump(await _thread(api.generate_dance, song_path, model_path, out_vmd, engine, style, energy, seed,
                                [c.model_dump() for c in choreography] if choreography else None, smpl_motion, smpl_fps,
-                               smpl_up_axis, fixups.model_dump() if fixups else None, start, duration))
+                               smpl_up_axis, fixups.model_dump(exclude_unset=True) if fixups else None, start,
+                               duration))
 
 
-@mcp.tool(description="Dance + song -> camera.vmd (standard MMD camera motion). Rule-based director: shots cut on "
-                      "downbeats, wide/full/medium/close framing that tracks 頭/上半身 from the dance, orbits and "
-                      "dolly moves, a punch-in cut on every drop, closer shots while vocals are active (pass "
-                      "lipsync_vmd). Or pass your own `shots`. aspect '9:16' (shorts) or '16:9'.")
+@mcp.tool(description="Dance + song -> camera.vmd (standard MMD camera motion). style 'dynamic'/'calm': rule-based "
+                      "MV director, shots cut on downbeats, a punch-in cut on every drop, closer shots while vocals "
+                      "are active (pass lipsync_vmd); each shot is solved from the dance's forward kinematics so the "
+                      "body points it promises stay in frame (full-body shots: head-top and both toes) and the camera "
+                      "stays above the floor. style 'fancam': one uncut 직캠 take that keeps the whole body incl. "
+                      "hands in frame. Or pass your own `shots`. Returns each shot with its measured in-frame %. "
+                      "aspect '9:16' (shorts), '16:9' or '1:1'. Check the result with review_take.")
 async def make_camera_vmd(song_path: Path_, model_path: Path_, dance_vmd: Path_, out_vmd: Path_,
                           aspect: Literal["9:16", "16:9", "1:1"] = "9:16",
-                          style: Literal["dynamic", "calm"] = "dynamic", seed: int = 0,
+                          style: Literal["dynamic", "calm", "fancam"] = "dynamic", seed: int = 0,
                           shots: list[ShotItem] | None = None, lipsync_vmd: str | None = None, start: float = 0.0,
                           duration: float | None = None) -> dict:
     return _dump(await _thread(api.make_camera_vmd, song_path, model_path, dance_vmd, out_vmd, aspect, style, seed, 30,
@@ -289,7 +294,8 @@ async def render_preview(model_path: Path_, song_path: Path_, times: list[float]
                          engine: Literal["eevee", "workbench", "cycles"] = "eevee") -> list:
     r = await _thread(api.render_video, model_path, song_path, out_prefix + ".mp4", dance_vmd, lipsync_vmd, camera_vmd,
                       stage_path, resolution, scale_percent, look, palette, engine, "draft",
-                      fixups.model_dump() if fixups else None, start, duration, physics, True, True, False, times)
+                      fixups.model_dump(exclude_unset=True) if fixups else None, start, duration, physics, True,
+                      True, False, times)
     out: list[Any] = [json.dumps({"previews": r["previews"], "resolution": r["resolution"], "seconds": r["seconds"]})]
     for p in r["previews"]:
         out.append(_thumb(p))
@@ -297,8 +303,10 @@ async def render_preview(model_path: Path_, song_path: Path_, times: list[float]
 
 
 @mcp.tool(description="Start a background render (returns job_id at once; poll job_status). Imports the PMX (+ optional "
-                      "stage .pmx/.glb/.obj/.fbx) with MMD Tools in headless Blender, applies the fix-up presets, "
-                      "bakes rigid-body physics, renders EEVEE toon look (cel shading, outlines, bloom, ray-traced floor "
+                      "stage .pmx/.glb/.obj/.fbx) with MMD Tools in headless Blender. Your dance_vmd passes through "
+                      "unchanged apart from a 2 s pre-roll shift (Bezier curves, IK/show keys and morphs kept); motion "
+                      "fix-ups run only if fixups sets foot_grounding or clamp_limbs to true, which resamples the dance "
+                      "(lossy). Applies the physics fix-ups, bakes rigid-body physics, renders EEVEE toon look (cel shading, outlines, bloom, ray-traced floor "
                       "reflections, beat-pulsing dusk stage) and muxes the original song into an H.264 MP4. "
                       "resolution 'shorts' = 1080x1920, 'landscape' = 1920x1080. A 3-minute song takes tens of minutes: "
                       "render a draft first (quality='draft', scale_percent=20-25, duration=4) to check the setup.")
@@ -313,13 +321,15 @@ async def render_video(model_path: Path_, song_path: Path_, out_mp4: Path_, danc
     params = dict(model=model_path, song=song_path, out_mp4=out_mp4, dance_vmd=dance_vmd, lipsync_vmd=lipsync_vmd,
                   camera_vmd=camera_vmd, stage=stage_path, resolution=resolution, scale_percent=scale_percent,
                   look=look, palette=palette, engine=engine, quality=quality,
-                  fixups=fixups.model_dump() if fixups else None, physics=physics, start=start, duration=duration)
+                  fixups=fixups.model_dump(exclude_unset=True) if fixups else None, physics=physics, start=start,
+                  duration=duration)
     job = JOBS.submit("render_video", api.render_video, params)
     return {"job_id": job.id, "state": job.state, "hint": "poll job_status(job_id)"}
 
 
 @mcp.tool(description="One shot, background job: song + model -> out_dir/{analysis.json, dance.vmd, lipsync.vmd, "
                       "camera.vmd, video.mp4}. The three VMDs are standard VMD files (tested in Blender MMD Tools). "
+                      "camera_style 'fancam' = one uncut take instead of MV cuts. "
                       "Set render=false to only make the VMDs (fast). Poll job_status(job_id). Check the model's terms "
                       "(inspect_model / check_model_terms) first. render_engine: 'eevee' (toon look, default); use "
                       "'cycles' or 'workbench' if setup_backend reports that EEVEE does not work on this machine. "
@@ -329,10 +339,13 @@ async def run_pipeline(song_path: Path_, model_path: Path_, out_dir: Path_,
                        style: Literal["cute", "cool", "energetic"] = "cute",
                        energy: Annotated[float, Field(ge=0, le=1)] = 0.6, seed: int = 0,
                        engine: Literal["procedural", "smpl"] = "procedural", smpl_motion: str | None = None,
+                       smpl_fps: Annotated[float | None, Field(description="fps of smpl_motion when the file has no "
+                                                                         "fps key (AIST++: 60)")] = None,
+                       smpl_up_axis: Literal["y", "z"] = "y",
                        choreography: list[ChoreoItem] | None = None, shots: list[ShotItem] | None = None,
                        expressions: list[ExpressionItem] | None = None,
                        vocal_separation: Literal["auto", "demucs", "dsp", "none"] = "auto",
-                       camera_style: Literal["dynamic", "calm"] = "dynamic",
+                       camera_style: Literal["dynamic", "calm", "fancam"] = "dynamic",
                        resolution: Literal["shorts", "landscape", "square"] = "shorts",
                        scale_percent: Annotated[int, Field(ge=10, le=100)] = 100,
                        look: Literal["toon", "mmd"] = "toon", palette: Literal["dusk", "night"] = "dusk",
@@ -341,13 +354,14 @@ async def run_pipeline(song_path: Path_, model_path: Path_, out_dir: Path_,
                        start: float = 0.0, duration: float | None = None, stage_path: str | None = None,
                        vocals_path: str | None = None, render: bool = True) -> dict:
     params = dict(song=song_path, model=model_path, out_dir=out_dir, style=style, energy=energy, seed=seed,
-                  engine=engine, smpl_motion=smpl_motion,
+                  engine=engine, smpl_motion=smpl_motion, smpl_fps=smpl_fps, smpl_up_axis=smpl_up_axis,
                   choreography=[c.model_dump() for c in choreography] if choreography else None,
                   shots=[s.model_dump(exclude_none=True) for s in shots] if shots else None,
                   expressions=[e.model_dump() for e in expressions] if expressions else None,
                   vocal_separation=vocal_separation, camera_style=camera_style, resolution=resolution,
                   scale_percent=scale_percent, look=look, palette=palette, render_engine=render_engine,
-                  quality=quality, fixups=fixups.model_dump() if fixups else None, start=start, duration=duration,
+                  quality=quality, fixups=fixups.model_dump(exclude_unset=True) if fixups else None, start=start,
+                  duration=duration,
                   stage=stage_path,
                   vocals_path=vocals_path, render=render)
     job = JOBS.submit("run_pipeline", api.run_pipeline, params)
@@ -365,24 +379,9 @@ async def job_status(job_id: str | None = None, log_lines: Annotated[int, Field(
     return _dump(j.view(log_lines))
 
 
-def _register_optional(mod: str) -> None:
-    """Tool modules that follow the register(mcp, jobs) convention are added if present; their tools are wrapped
-    like the ones above (OdoruServer.add_tool). A broken optional module must not keep the server from starting."""
-    try:
-        m = importlib.import_module(f"{__package__}.{mod}")
-    except ModuleNotFoundError as e:
-        if e.name == f"{__package__}.{mod}":
-            return
-        logging.getLogger("odoru").warning("optional tools %s not loaded: %s", mod, e)
-        return
-    try:
-        m.register(mcp, JOBS)
-    except Exception as e:  # noqa: BLE001
-        logging.getLogger("odoru").warning("optional tools %s not registered: %s", mod, e)
+from . import tools_review  # noqa: E402  (registers review_take on the wrapped server)
 
-
-for _mod in ("tools_review",):
-    _register_optional(_mod)
+tools_review.register(mcp, JOBS)
 
 
 def main() -> None:

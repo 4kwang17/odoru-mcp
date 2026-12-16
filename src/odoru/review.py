@@ -34,7 +34,7 @@ from .lipsync import MORPH_CANDIDATES, VOWELS
 from .motion import BoneMotion
 from .pmx import PmxModel
 from .rig import Rig
-from .vmd import Motion
+from .vmd import Motion, bezier_ease
 
 FPS = 30.0
 MMD_UNIT_M = 0.08  # 1 MMD unit ~ 8 cm
@@ -69,22 +69,6 @@ class CameraPath:
         return len(self.fov)
 
 
-def _bezier_y_at_x(u: np.ndarray, x1: float, y1: float, x2: float, y2: float) -> np.ndarray:
-    """VMD interpolation curve: cubic Bezier (0,0),(x1,y1),(x2,y2),(1,1) on 0..1, evaluated at x = u."""
-    if x1 == y1 and x2 == y2:
-        return u
-    lo, hi = np.zeros_like(u), np.ones_like(u)
-    for _ in range(30):
-        t = 0.5 * (lo + hi)
-        it = 1 - t
-        x = 3 * it * it * t * x1 + 3 * it * t * t * x2 + t ** 3
-        lo = np.where(x < u, t, lo)
-        hi = np.where(x < u, hi, t)
-    t = 0.5 * (lo + hi)
-    it = 1 - t
-    return 3 * it * it * t * y1 + 3 * it * t * t * y2 + t ** 3
-
-
 def sample_camera(motion: Motion, n: int) -> CameraPath:
     keys = sorted(motion.cameras, key=lambda k: k.frame)
     if not keys:
@@ -112,7 +96,8 @@ def sample_camera(motion: Motion, n: int) -> CameraPath:
             o = chan_off[c]
             x1, x2, y1, y2 = ((ib[o] / 127, ib[o + 1] / 127, ib[o + 2] / 127, ib[o + 3] / 127) if len(ib) >= 24
                               else (20 / 127, 107 / 127, 20 / 127, 107 / 127))
-            out[sel, c] = vals[i, c] + (vals[i + 1, c] - vals[i, c]) * _bezier_y_at_x(u, x1, y1, x2, y2)
+            h = np.tile([x1, y1, x2, y2], (len(u), 1))  # camera blocks store x1, x2, y1, y2 per channel
+            out[sel, c] = vals[i, c] + (vals[i + 1, c] - vals[i, c]) * bezier_ease(u, h)
     return CameraPath(target=out[:, :3], distance=out[:, 3], rot=out[:, 4:7], fov=out[:, 7], cuts=cuts,
                       keys=[int(f) for f in frames])
 

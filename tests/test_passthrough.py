@@ -229,3 +229,38 @@ def test_caches_honour_odoru_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     api.analyze_song(song)
     assert len(list((tmp_path / "home" / ".cache" / "odoru" / "analysis").glob("*.json"))) == 1
+
+
+def test_partial_fixups_object_does_not_resample_user_vmd(tmp_path, mannequin, home, monkeypatch):
+    # bug: server.py dumped the Fixups model with every unset switch filled in as true, so a call that set only a
+    # physics switch made render_preview/render_video resample the user's dance VMD (lossy motion fix-ups)
+    import anyio
+    from mcp.client.client import Client
+
+    from odoru import server
+
+    model, _ = mannequin
+    dance_p, _ = _fixture_vmds(tmp_path)
+    song = _click_song(tmp_path / "song.wav")
+    stub = tmp_path / "bin" / "blender"
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/sh\necho 'Blender 4.5.18'\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("ODORU_BLENDER", str(stub))
+    seen = {}
+
+    def fake_render(*a, **k):
+        seen["fixups"] = a[13]  # api.render_video's positional `fixups`, as render_preview passes it
+        return {"previews": [], "resolution": [1, 1], "seconds": 0.0}
+
+    monkeypatch.setattr(api, "render_video", fake_render)
+
+    async def run():
+        async with Client(server.mcp) as c:
+            return await c.call_tool("render_preview", {
+                "model_path": str(model), "song_path": str(song), "times": [1.0], "out_prefix": str(tmp_path / "pv"),
+                "dance_vmd": str(dance_p), "fixups": {"physics_warmup": False}})
+
+    r = anyio.run(run)
+    assert not r.is_error, r
+    assert seen["fixups"] == {"physics_warmup": False}
